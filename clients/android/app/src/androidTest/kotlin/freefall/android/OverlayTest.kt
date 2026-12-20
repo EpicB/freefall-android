@@ -421,6 +421,22 @@ class OverlayTest {
         assertEquals(Overlay.State.Idle to null, main { ov.state to ov.step })
     }
 
+    /** An error is shown whole: the reason a task got no picture is longer than the three lines a reply gets. */
+    @Test fun anErrorIsShownWhole() {
+        val long = "No picture of the screen: reading the screen took 812 ms: 5 windows, read 230, wait and pictures 410, read 172; " +
+            "the limit is 400 ms while a password field is on screen."
+        // How many characters the bubble leaves out, once its caption is laid out with this text.
+        fun cut() = waitFor("the caption", 5_000) {
+            main { ov.bubble.caption.takeIf { it.text.toString() == long && !it.isLayoutRequested }?.layout?.let { l -> l.getEllipsisCount(l.lineCount - 1) } }
+        }
+        ov.say(long)
+        assertTrue("a reply keeps to three lines", cut() > 0)
+        ov.error("refused", long)
+        assertEquals(0, cut())
+        runBlocking { ov.claimStop() }!!() // as the next task does: the error is cleared
+        ov.label("Listening", null)
+    }
+
     /** Rule 7: no acting mode without Stop on screen; Dry-run still runs. */
     @Test fun rule7_actingModesAreRefusedWhenStopCannotShow() {
         default()

@@ -114,16 +114,27 @@ look does the same in both scopes:
    each once. A window whose picture is refused stays black.
 6. It reads the window list and the trees again. If a window or a password field has moved, come
    or gone, there is no frame.
-7. If more than `Tuning.LOOK_MAX_MS` (400 ms) have passed since step 2, the look ran out of time
-   and gives no frame. Two reads that agree say where a password field was at each of them, not
-   in between: a field that left its place and came back between two reads far apart was in a
-   picture under no mask (that happened; see "Device facts").
+7. If too long has passed since step 2, the look ran out of time and gives no frame. The limit is
+   `Tuning.LOOK_MAX_MS` (400 ms) while a password field is on screen, and
+   `Tuning.LOOK_MAX_PLAIN_MS` (2500 ms) while none is at either read. Two reads that agree say
+   where a password field was at each of them, not in between: a field that left its place and
+   came back between two reads far apart was in a picture under no mask (that happened; see
+   "Device facts"). The longer limit is for phones that read the screen slowly ("The capture
+   fix"); what it gives up is under "Known limits" in "Device facts".
 8. It draws the pictures onto a black bitmap, each cut to the scope (one that cannot be placed is
    painted black), paints every password field black, scales the bitmap and encodes it.
 
-A look also runs out of time when a picture's answer has not come by the limit, or comes as "too
-soon". Nothing large is allocated between the first request for a picture and the last answer:
-a garbage collection in that time can lose an answer (see "Device facts").
+A look also runs out of time when a picture's answer has not come by the limit or within
+`Tuning.PICTURE_WAIT_MS` (1 s), whichever is sooner, or comes as "too soon". Nothing large is
+allocated between the first request for a picture and the last answer: a garbage collection in
+that time can lose an answer (see "Device facts").
+
+A look that gives no frame leaves the reason in `Screen.why`, in plain words: the user reads it
+when a task gets no picture ("The capture fix"). `grab()` writes it to the log once each time it
+changes (`no frame: <reason>`, tag `Freefall`), and each look that came through its second read
+in time logs its times (`look <ms> ms: <n> windows, read <a>, wait and pictures <b>, read <c>`).
+A window is named there by its kind, its app's package and its place; by its title only when it
+has no package.
 
 No picture of the whole display is ever taken. The window list and the positions of nodes can be
 half a second old while a window opens, closes or moves, and a picture of the display is not: in
@@ -334,9 +345,10 @@ and every action gives `bad_command`.
 - `open` checks This app scope in `:app` as well as in `:core`.
 - Return by Enter key and Delete answer `pid-events`; Back answers `pid-events`.
 - `SWIPE_PER_PX` is 1.0: 400 px asked scrolled 429 px.
-- A look at the screen has a time limit (`Tuning.LOOK_MAX_MS`, 400 ms), and one that took longer
-  gives no frame. Stricter than the plan, for rule 4: see "How a frame is made". A phone whose
-  looks often take longer sends few frames or none.
+- A look at the screen has a time limit, and one that took longer gives no frame: 400 ms
+  (`Tuning.LOOK_MAX_MS`) while a password field is on screen and, since the capture fix, 2500 ms
+  (`Tuning.LOOK_MAX_PLAIN_MS`) while none is. Stricter than the plan, for rule 4: see "How a
+  frame is made". A phone whose looks often take longer sends few frames or none.
 - The real-touch test is gated (`-Pandroid.testInstrumentationRunnerArguments.realtouch=true`) and
   did not pass here: see Device facts.
 
@@ -552,7 +564,8 @@ with consent, the consent store, Drive consent, the brain's provider and keys, `
   now (closes the app). Until Agree nothing else of the app opens, and the service keeps the
   bubble hidden (`showBubble(settings.disclosureAccepted)` when it connects), even when it is
   already on. Agree shows the bubble at once.
-- **Accessibility service.** A status line that follows `FreefallService.connected`, a button that
+- **Accessibility service.** A status line that follows `FreefallService.connected` (when the
+  service is on it also says where to give tasks: over any other screen, not this one), a button that
   opens the system's accessibility settings, and one line for phones that grey the switch out as
   a restricted setting (App info, the menu, Allow restricted settings): *unverified*, the emulator
   does not restrict an app installed by adb.
@@ -641,6 +654,9 @@ With the window made the top half (as in split screen), frames go out, and the a
 keyboard are black in them: `Screen.grab` counts the keyboard as secret while any window of this
 app is listed, since the key field is in a window no frame shows. No word of the screen is in an
 element table or anything sent to the brain.
+
+A task given while the app's screen fills the display is refused at once, with what to do
+instead (`aTaskFromTheAppsOwnScreenSaysWhereToGo`; see "The capture fix").
 
 ### Notes for phases 8 and 9
 
@@ -859,6 +875,68 @@ line, runs the named tests on debug, and puts the file back byte for byte).
 
 The first try of the text-routing break was not caught: a spoken "stop" sent as a new task still
 ends in Paused. The test now also counts consent asks (one session, one ask).
+
+## The capture fix (found with the phase 7 APK)
+
+The phase 7 APK was installed on a real phone from the file, with DeepSeek as the provider. Its
+first task was answered "No screen frame yet: Freefall needs Screen Recording to act." That is
+the brain's answer to a text that no frame came before, worded for the Mac.
+
+**The cause that was reproduced**, on the emulator with that same APK: a task given while
+Freefall's own screen is in front gets that answer word for word, and the same task given from
+the home screen ends "Done". `MainActivity`'s window fills the display and no frame shows a
+window of this app (rule 5), so there is nothing to make a frame of. A new user gives their
+first task right there: the bubble comes up over the app's own screen when the service goes on.
+Whether that was the case on the phone is not confirmed: nothing was read from it.
+
+What changed (made and tested on the phase 7 state, then moved onto phase 8):
+
+- **A task given over the app's own screen is refused at once**, in both scopes, before the brain
+  starts and before consent is asked (`FreefallService.begin`): "Freefall does not look at its
+  own screen. Go to the home screen or the app you want help with, then give the task again."
+  (`FreefallService.OWN_SCREEN`). While the service is on, the status line of the app's screen
+  says where to give tasks (`MainActivity.SERVICE_ON`).
+- **A task that gets no first frame is refused with the reason.** `begin` waits
+  `Tuning.FIRST_FRAME_WAIT_MS` (6 s; it was 3 s) for one. With none, the text is not sent and the
+  bubble says "No picture of the screen: <reason>." The reason is `Screen.why`: the phone
+  locked, no window list, the target not on screen, a window that cannot be read, the screen
+  changing while it was read, or a look's times when it ran out of time.
+- **The look-time limit is 400 ms only while a password field is on screen**, and 2500 ms
+  otherwise ("How a frame is made", step 7). Nothing was measured on a phone: every look's times
+  are in the log, and both limits are in `Tuning.kt`.
+- **A picture's answer is waited for at most `Tuning.PICTURE_WAIT_MS`** (1 s), so a lost answer
+  does not use up a long look.
+- **A window that cannot be read is named** in the reason. It still stops every frame (rule 4).
+- **An error is shown whole:** up to 8 lines of caption in the Error state, 3 otherwise.
+
+For the hand-over's manual steps: the first task is given from the home screen or from another
+app, not from Freefall's own screen.
+
+### Known limits (capture fix)
+
+- Not confirmed on a real phone: neither the cause above, nor that the new limits are enough
+  there.
+- On a phone whose looks of a screen with a password field take longer than 400 ms, a task given
+  over such a screen is refused ("No picture of the screen: reading the screen took ..."). That
+  is the price of rule 4 there; raise `LOOK_MAX_MS` knowingly.
+- A window that gives Android nothing to read still stops every frame, in Whole phone scope too.
+  Leaving such a window black instead would change rule 4 as PLAN.md words it ("If the client
+  cannot read the tree, it sends no frame"): not done without the user's word.
+- Once a task has its first frame, later looks that fail are in the log only: the user is not
+  told why a task that goes on has stopped seeing.
+- The own-screen check reads the window list once, when the task is given. With the app's screen
+  as one half of a split screen the task goes on, and the app is black in its frames.
+
+### Breaks (capture fix)
+
+Each break was made by hand in the source, the named tests run on the emulator, and the files
+put back.
+
+| Break | Failing tests |
+|---|---|
+| three made together: the look-time limit always the short one; a task with no first frame sends its text all the same; an error's caption kept at 3 lines | rule4_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen, aTaskWithNoPictureIsRefusedWithTheReason, anErrorIsShownWhole |
+| the look-time limit always the long one | rule4_aSlowLookDoesNotShowAFieldThatLeftAndCameBack (7,681 password pixels in a frame), rule4_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen |
+| no own-screen check in `begin` | aTaskFromTheAppsOwnScreenSaysWhereToGo (no refusal within 5 s) |
 
 ## Test emulator
 
@@ -1092,8 +1170,15 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   most 400 ms) is found at rest by both reads and can be in the frame under no mask. Seen only
   with looks made slow, before the limit existed. Closing it would take one more condition: no
   frame when a window sent a change event between the two reads.
-- A phone on which a look often takes longer than `Tuning.LOOK_MAX_MS` (400 ms) sends few frames
-  or none. No real phone was measured.
+- Since the capture fix a look may take up to `Tuning.LOOK_MAX_PLAIN_MS` (2500 ms) while no
+  password field is on screen at either read. A password field that comes and goes again between
+  those two reads, in a window that was there at both, can then be in the frame under no mask.
+  Not seen. It takes a look that slow, so a phone as fast as the emulator is as before; the same
+  condition would close it.
+- A phone on which a look of a screen with a password field often takes longer than
+  `Tuning.LOOK_MAX_MS` (400 ms) sends few frames of such a screen or none, and one on which any
+  look takes longer than `Tuning.LOOK_MAX_PLAIN_MS` sends none at all. A task then says so, with
+  the look's times. No real phone was measured.
 - One window whose tree cannot be read stops every frame, in Whole phone scope too.
 - Frames stop while a window or a password field moves, and a window shown at another size than
   its own (an animation, magnification) is black.
@@ -1263,6 +1348,41 @@ airplane mode on, `RECORD_AUDIO` granted, the fixture in front, through the over
   sees listening cancelled, and fails when the receiver does nothing).
 - **`pm revoke … RECORD_AUDIO`** kills the app's process (the test's too); `pm grant` does not.
 
+### A real model (capture fix, emulator-5584, Android 16)
+
+By hand through the bubble, with DeepSeek (the brain's default model for it, `deepseek-flash`)
+and a key the user gave for this test; the key was taken off the emulator afterwards. These were
+the first runs with a real model: every task before ran with a scripted one.
+
+- **Consent** names DeepSeek alone.
+- **Dry-run**, Whole phone, the fixture in front: the first answer came after about 1 s, the
+  marks were where the model's lines pointed, the task ended Done and the fixture was unchanged.
+  Two marks were not drawn: one whose label would have lain on the password field, one because
+  the screen could not be read at that instant. A mark stays 1.2 s (`INK_TTL_MS`).
+- **Guide**, Whole phone, the main page of Settings, "Where do I change the wallpaper": a `say`
+  and `point 218 1190 "Wallpaper & style"`, answered `overlay`. The labelled dot lay on that row
+  and was gone about 6 s later (`GUIDE_MARK_MS`). Done in about 2 s.
+- **Background**, This app, the fixture: the model typed "Jev" and pressed Search, and "Results
+  for Jev" came. Then it went on: one run ended "Stopped after 6 turns without finishing" (the
+  brain's turn limit), one with a `confirm.request` for `press return` that was left unanswered
+  (answered no after 10 s; the task ended `stopped`).
+- **Drive**, Whole phone, from the home screen, "Open Settings and turn on dark mode": done in
+  about 27 s, and `cmd uimode night` went from `no` to `yes`. The model tapped the switch three
+  times.
+- **Stop**, about 7 s into the same Drive task: `open "Settings"` and two taps had run. Then the
+  nack (`scope: "escape"`), the label Paused and the task `stopped`; no command came after it
+  and night mode stayed off.
+- **A task given over the app's own screen.** Phase 7 APK: "Error: No screen frame yet: Freefall
+  needs Screen Recording to act." after a few seconds. With the fix: the own-screen sentence
+  within 2 s, and no message to the brain.
+- Looks took 110 to 216 ms.
+- The key was in no logcat line and, in plain, in no file of the app's data directory.
+
+**From the real phone** (told by the user, not seen here): Google Play Protect stopped the
+install of the APK file at first; Android warned "access to this permission can put your
+financial info at risk"; the first task got the answer quoted under "The capture fix", in the
+bubble, so the service was on.
+
 ### Commands
 
 ```bash
@@ -1273,8 +1393,8 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 113 tests and takes about 5.5 min: `ActingTest` 27, `AppShellTest` 21,
-`EmbeddedBrainTest` 4, `OverlayTest` 21, `SeeingTest` 25, `VoiceTest` 15. (Gradle's own last line says 115: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 117 tests and takes about 5.5 min: `ActingTest` 28, `AppShellTest` 22,
+`EmbeddedBrainTest` 4, `OverlayTest` 22, `SeeingTest` 26, `VoiceTest` 15. (Gradle's own last line says 119: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of

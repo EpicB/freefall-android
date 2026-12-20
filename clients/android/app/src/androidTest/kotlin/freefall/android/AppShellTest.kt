@@ -205,7 +205,7 @@ class AppShellTest {
         waitFor("the settings", 5_000) { main { a.status }?.takeIf { up(it) } }
         assertTrue(Settings(ctx).disclosureAccepted)
         waitFor("the bubble", 5_000) { up(ov.bubble.root).takeIf { it } }
-        assertEquals("Freefall's service is on.", waitFor("the status", 5_000) { main { a.status?.text?.toString() }?.takeIf { it.isNotEmpty() } })
+        assertEquals(MainActivity.SERVICE_ON, waitFor("the status", 5_000) { main { a.status?.text?.toString() }?.takeIf { it.isNotEmpty() } })
     }
 
     // ---- rule 1 ---------------------------------------------------------------------------
@@ -613,6 +613,28 @@ class AppShellTest {
         assertTrue(Settings(ctx).driveConsent && s.driveConsent)
         Device.onMain { sw.isChecked = false }
         assertFalse(Settings(ctx).driveConsent || s.driveConsent)
+    }
+
+    /**
+     * Where a new user gives their first task: on this app's own screen, which no frame shows (rule 5).
+     * The app's screen says where to go, and the bubble answers at once, in either scope, without
+     * waiting for a picture that cannot come and before anything is asked.
+     */
+    @Test fun aTaskFromTheAppsOwnScreenSaysWhereToGo() {
+        val a = app()
+        val own = s.packageName
+        waitFor("the app's window", 10_000) { s.readWindows()?.any { it.pkg == own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }?.takeIf { it } }
+        assertTrue(MainActivity.SERVICE_ON, "home screen" in MainActivity.SERVICE_ON && "bubble" in MainActivity.SERVICE_ON)
+        waitFor("the status", 5_000) { main { a.status?.text?.toString() }?.takeIf { it == MainActivity.SERVICE_ON } }
+        s.brainConfig = brainConfig("fake:demo")
+        val t0 = System.nanoTime()
+        val j = main { ov.give("search for Jev", Mode.DryRun, false) }
+        runBlocking { j.join() }
+        waitFor("the refusal", 5_000) { main { ov.caption }?.takeIf { it == FreefallService.OWN_SCREEN } }
+        assertTrue("the refusal waited for a picture", (System.nanoTime() - t0) / 1_000_000 < Tuning.FIRST_FRAME_WAIT_MS)
+        assertNull("the consent question was asked", main { ov.question })
+        val e = runCatching { runBlocking { s.task("search for Jev", Mode.DryRun, thisApp = true) } }.exceptionOrNull()
+        assertEquals(FreefallService.OWN_SCREEN, e?.message)
     }
 
     /**

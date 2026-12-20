@@ -57,6 +57,8 @@ import kotlinx.coroutines.withContext
 class FreefallService : AccessibilityService() {
     companion object {
         private const val TAG = "Freefall"
+        /** The answer to a task given while this app's own screens fill the display (see begin). */
+        internal const val OWN_SCREEN = "Freefall does not look at its own screen. Go to the home screen or the app you want help with, then give the task again."
         private val current = MutableStateFlow<FreefallService?>(null)
         val connected: StateFlow<FreefallService?> = current
 
@@ -195,7 +197,7 @@ class FreefallService : AccessibilityService() {
     private var open: Open? = null
     @Volatile private var captures: Job? = null
 
-    private class Open(val key: List<Any?>, val session: Session, val watch: Watch)
+    private class Open(val key: List<Any?>, val session: Session, val watch: Watch, val screen: Screen)
 
     /** Busy or idle, from the brain's labels and task updates; null while it has not reacted to the latest text. */
     private inner class Watch : Hooks {
@@ -238,7 +240,8 @@ class FreefallService : AccessibilityService() {
      * Gives the brain a task. A new session when mode, scope, target or brain changed, else the open
      * one. This app scope (`thisApp`) binds the app in front now. Throws SessionRefused when the
      * brain is not ours or consent is no; IllegalStateException when This app finds no app in front
-     * or the service is off, and in Background or Drive when the Stop button cannot be shown (rule 7).
+     * or the service is off, in Background or Drive when the Stop button cannot be shown (rule 7), and
+     * when no picture of the screen can be made (the message says why).
      * Stop shows from here until the task's frames end, whoever gave the task. A call that is
      * cancelled (the user backs out of the consent question) leaves no session open. A text the brain refuses, such as one given while a task runs, comes
      * back through [Hooks.error] and leaves the running task as it is.
@@ -258,6 +261,11 @@ class FreefallService : AccessibilityService() {
 
     /** [task] with its Stop claim; true once the claim went to the task's frame loop, which releases it when it ends. */
     private suspend fun begin(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, spoken: Boolean, release: () -> Unit): Boolean {
+        // Where a new user gives their first task: on this app's own screen. It fills the display and no
+        // frame shows it (rule 5), so no picture can come: say what to do at once, in either scope, before
+        // the brain starts and consent is asked.
+        val whole = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        if (readWindows()?.let { visibleScope(it, whole, packageName, null, ownRects).region.isEmpty } == true) throw IllegalStateException(OWN_SCREEN)
         val target = if (thisApp) frontTarget() ?: throw IllegalStateException("no app in front to limit the task to") else null
         val b = startedBrain()
         alive()
@@ -275,7 +283,7 @@ class FreefallService : AccessibilityService() {
             )
             // Also when this call is cancelled while the user is asked for consent: no session stays open.
             try { session.start() } catch (e: Exception) { withContext(NonCancellable) { session.close() }; throw e }
-            Open(key, session, watch).also { open = it }
+            Open(key, session, watch, screen).also { open = it }
         }
         val first = CompletableDeferred<Unit>()
         val sent = CompletableDeferred<Unit>()
@@ -286,6 +294,7 @@ class FreefallService : AccessibilityService() {
                     val ok = try { o.session.captureOnce() } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
                         Log.w(TAG, "no frame", e)
+                        o.screen.why = e.toString()
                         false
                     }
                     if (ok) first.complete(Unit)
@@ -298,8 +307,11 @@ class FreefallService : AccessibilityService() {
         captures = frames
         frames.invokeOnCompletion { release() }
         try {
-            if (!o.session.stopped) withTimeoutOrNull(Tuning.FIRST_FRAME_WAIT_MS) { first.await() }
+            val seen = o.session.stopped || withTimeoutOrNull(Tuning.FIRST_FRAME_WAIT_MS) { first.await() } != null
             alive()
+            // With no picture the brain can only answer that it has none, in the Mac's words ("needs Screen
+            // Recording"). The reason is known here: the text stays, and the user reads why.
+            if (!seen) throw IllegalStateException("No picture of the screen: ${o.screen.why ?: "none came in ${Tuning.FIRST_FRAME_WAIT_MS / 1000} s"}.")
             // null: no reaction yet to this text. A busy brain stays busy: it refuses the text, and it
             // sends a label only when the label changes, so none would follow.
             o.watch.busy.compareAndSet(false, null)

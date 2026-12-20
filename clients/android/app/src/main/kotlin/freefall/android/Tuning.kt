@@ -22,15 +22,34 @@ object Tuning {
     const val EVENT_DEBOUNCE_MS = 100L
 
     /**
-     * The longest one look at the screen may take, from before its first read of the trees to after
-     * its second (Screen.grab); the settling wait below is part of it. Two reads that agree say where
-     * a password field was at each of them, not in between: a field that leaves its place and is back
-     * within this time can still be in a picture under no mask, so keep it short. A look takes 110 to
-     * 250 ms on the emulator. One that runs out of this time gives no frame and is made once more:
-     * most often the platform lost a screenshot's answer (README, "Device facts").
-     * A phone whose looks often take longer sends few frames or none. Raise it then, knowingly.
+     * The longest one look at the screen may take while a password field is on screen, from before its
+     * first read of the trees to after its second (Screen.grab); the settling wait below is part of it.
+     * Two reads that agree say where a password field was at each of them, not in between: a field that
+     * leaves its place and is back within this time can still be in a picture under no mask, so keep it
+     * short. A look takes 110 to 250 ms on the emulator. One that runs out of this time gives no frame
+     * and is made once more: most often the platform lost a screenshot's answer (README, "Device facts").
+     * A phone whose looks take longer sends no frame of a screen with a password field, and the user is
+     * told so with the look's times. Raise it then, knowingly.
      */
     const val LOOK_MAX_MS = 400L
+
+    /**
+     * The same limit while no password field is on screen at either read. Longer, because a real phone
+     * reads the screen more slowly than the emulator: the first one tried sent no frame at all, and
+     * LOOK_MAX_MS is the first suspect (not confirmed). What it gives up: a password field that comes
+     * and goes again between the two reads of one look can be in a picture under no mask, and here that
+     * takes a field shown for less than this.
+     * ponytail: not measured on a phone. Every look's times are in the log (tag Freefall, "look ..."): set
+     * this to what the phone needs. To close the gap whatever the time, give no frame when a window sent
+     * a change event between the two reads.
+     */
+    const val LOOK_MAX_PLAIN_MS = 2500L
+
+    /**
+     * How long one window's picture may take to come. Then the look is given up and made once more: an
+     * answer the platform lost never comes (README, "Device facts").
+     */
+    const val PICTURE_WAIT_MS = 1000L
 
     /**
      * The wait between reading where the password fields are and taking the pictures. A window's
@@ -74,8 +93,11 @@ object Tuning {
     const val IDLE_GRACE_MS = 1500L
     /** Frames stop when the brain shows nothing busy this long after the text. */
     const val NO_REACTION_MS = 10_000L
-    /** How long a task waits for its first frame before the text goes anyway. */
-    const val FIRST_FRAME_WAIT_MS = 3000L
+    /**
+     * How long a task waits for its first frame. With none by then it is refused, and the user is told
+     * why no picture could be made. Room for two looks of LOOK_MAX_PLAIN_MS.
+     */
+    const val FIRST_FRAME_WAIT_MS = 6000L
 
     // ---- the overlay (Phase 6) ----
     /** Least size of anything the user touches (Android's accessibility guideline). */

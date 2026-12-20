@@ -57,6 +57,8 @@ class Win(
     /** Where it takes touches (`getRegionInScreen`). */
     val touchable: Region,
     val root: AccessibilityNodeInfo? = null,
+    /** For messages: a window whose root cannot be read has no package to name it by. */
+    val title: String? = null,
 )
 
 /** The visible scope, and the windows to draw into a frame, lowest first, each with its clip. */
@@ -114,7 +116,7 @@ private fun win(w: AccessibilityWindowInfo): Win {
     val root = w.root
     val bounds = Rect().also(w::getBoundsInScreen)
     val touchable = Region().also(w::getRegionInScreen)
-    return Win(w.id, w.type, w.layer, root?.packageName?.toString(), bounds, touchable, root)
+    return Win(w.id, w.type, w.layer, root?.packageName?.toString(), bounds, touchable, root, w.title?.toString())
 }
 
 /** What one window list looked like, to tell whether it changed during a capture. */
@@ -271,12 +273,51 @@ class Screen(
     /** The last refusal code from the platform, for logs and tests. */
     @Volatile var lastRefusal: Int? = null; private set
 
+    /**
+     * Why the last look gave no frame, in plain words: the user reads it when a task gets no picture
+     * (FreefallService.begin), and it is in the log. Null after a frame.
+     */
+    @Volatile var why: String? = null; internal set
+    private var logged: String? = null
+
+    private fun no(reason: String): Frame? { why = reason; return null }
+
+    /**
+     * A window for a message: its kind, its app and its place. Its title only when it has no app to
+     * name it by: the title of an app's window can be what that app shows, and reasons go to the log.
+     */
+    private fun name(w: Win): String {
+        val kind = when (w.type) {
+            AccessibilityWindowInfo.TYPE_APPLICATION -> "the app window"
+            AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "the keyboard window"
+            AccessibilityWindowInfo.TYPE_SYSTEM -> "the system window"
+            else -> "the window of type ${w.type}"
+        }
+        return kind + (w.pkg?.let { " of $it" } ?: w.title?.let { " \"$it\"" } ?: "") + " at ${w.bounds.toShortString()}"
+    }
+
     private fun displayRect(): Rect = service.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
 
     override suspend fun grab(): Frame? {
         // A look that ran out of time is made once more: most often a lost screenshot answer (see shot()).
-        repeat(2) { try { return look() } catch (_: Late) {} }
+        repeat(2) {
+            try {
+                val f = look()
+                if (f != null) why = null
+                note()
+                return f
+            } catch (e: Late) {
+                why = e.message
+                note()
+            }
+        }
         return null
+    }
+
+    /** The reason in the log, once for each run of looks that fail the same way. */
+    private fun note() {
+        if (why != null && why != logged) Log.w(TAG, "no frame: $why")
+        logged = why
     }
 
     /** One look at the screen: a frame, null when none can be made now, [Late] when it ran out of time. */
@@ -284,18 +325,25 @@ class Screen(
         // The platform limits each window to one screenshot per ~333 ms (measured). That wait is here and
         // not between the two reads below, which have to be close together.
         delay(service.lastScreenshotAt + Tuning.SCREENSHOT_SPACING_MS - SystemClock.uptimeMillis())
-        if (!service.screenUsable()) return null // rule 11
+        if (!service.screenUsable()) return no("the phone is locked or its screen is off") // rule 11
         val start = SystemClock.uptimeMillis()
         val display = displayRect()
-        val before = service.readWindows() ?: return null
+        val before = service.readWindows() ?: return no("Android gave no list of windows")
         val scope = visibleScope(before, display, own, target?.pkg, service.ownRects)
-        if (scope.region.isEmpty) return null
+        if (scope.region.isEmpty) return no(target?.let { "${it.label} is not on screen" } ?: "Freefall's own windows cover the screen")
         val wins = scope.draws.map { it.first }
         val seen = layout(wins) ?: return null
+        // The short limit holds while a password field is on screen. With none at either read the look may
+        // take longer (Tuning.LOOK_MAX_PLAIN_MS has why, and what that gives up).
+        val field = seen.any { it.size > 2 }
+        val limit = if (field) Tuning.LOOK_MAX_MS else Tuning.LOOK_MAX_PLAIN_MS
+        val rule = "the limit is $limit ms" + if (field) " while a password field is on screen" else ""
+        val read1 = SystemClock.uptimeMillis()
+        if (read1 - start + Tuning.SETTLE_MS >= limit) throw Late("the first read of the screen took ${read1 - start} ms (${wins.size} windows); $rule")
         // A keyboard shows each key as it is pressed, which spells a password out: while a password field
         // is on screen, keyboards are left out of the frame. Also while a screen of this app is on screen: its
         // API key field is a password field, but in a window no frame shows, so not in `seen` (rules 5 and 9).
-        val secrets = seen.any { it.size > 2 } || before.any { it.pkg == own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        val secrets = field || before.any { it.pkg == own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         // A screen follows its tree by a few display frames. Without this wait a picture could still show
         // a password field where the tree no longer has it.
         // ponytail: an app that takes longer than this to draw its next screen can show the old one. If
@@ -318,23 +366,29 @@ class Screen(
                 val at = Rect(onScreen).apply { offset(-inWindow.left, -inWindow.top) }
                 val area = Region(clip).apply { op(at, Region.Op.INTERSECT) }
                 if (area.isEmpty) return@forEachIndexed
-                val shot = shot("window ${w.id}", start + Tuning.LOOK_MAX_MS) { ex, cb -> shootWindow(w.id, ex, cb) }
+                val shot = shot(name(w), start + limit) { ex, cb -> shootWindow(w.id, ex, cb) }
                 if (shot == null) Log.w(TAG, "window ${w.id} (${w.pkg}) left black: no picture")
                 pieces += Piece(i, area, shot)
             }
             // Nothing may have changed while the pictures were taken: not the window list, not where a window
             // is, not a password field (moved, come or gone). The wait above keeps a picture from showing a
             // state older than the first read; this keeps it from showing a newer one.
-            val after = service.readWindows() ?: return null
-            if (shape(after) != shape(before)) return null
-            if (layout(wins.map { w -> after.first { it.id == w.id } }) != seen) return null
+            val shots = SystemClock.uptimeMillis()
+            val after = service.readWindows() ?: return no("Android gave no list of windows")
+            if (shape(after) != shape(before)) return no("a window opened, closed or moved while the screen was read")
+            val again = layout(wins.map { w -> after.first { it.id == w.id } }) ?: return null
+            if (again != seen) return no("a window or a password field moved while the screen was read")
             // Two reads that agree say where a field was at each of them, not in between. Seen on the emulator:
             // a field jumped away after the first read, a lost answer made the look 600 ms long, and by the
             // second read the field was back, in a picture that had it far from its mask. So a look has a limit.
             // ponytail: a field that is away for less than the limit can still show. If that matters, also
             // give no frame when a window sent a change event between the two reads.
-            if (SystemClock.uptimeMillis() - start > Tuning.LOOK_MAX_MS) throw Late()
-            if (!service.screenUsable()) return null // rule 11: the phone can lock while the pictures are taken
+            val took = SystemClock.uptimeMillis() - start
+            // The numbers a phone's limits are set by (Tuning): in the log for every look, and in the reason.
+            val times = "$took ms: ${wins.size} windows, read ${read1 - start}, wait and pictures ${shots - read1}, read ${start + took - shots}"
+            if (took > limit) throw Late("reading the screen took $times; $rule")
+            if (!service.screenUsable()) return no("the phone is locked or its screen is off") // rule 11: the phone can lock while the pictures are taken
+            Log.i(TAG, "look $times")
             out = Bitmap.createBitmap(display.width(), display.height(), Bitmap.Config.ARGB_8888)
             out.eraseColor(Color.BLACK)
             val canvas = Canvas(out)
@@ -343,7 +397,7 @@ class Screen(
             for (p in pieces) {
                 val w = wins[p.i]
                 val (onScreen, inWindow) = seen[p.i]
-                val shot = p.shot?.let { copy(it) ?: throw Late() }
+                val shot = p.shot?.let { copy(it) ?: throw Late("the picture of ${name(w)} could not be copied") }
                 val corner = shot?.let { place(onScreen, inWindow, it.width, it.height) }
                 if (shot == null || corner == null) {
                     if (shot != null) Log.w(TAG, "window ${w.id} (${w.pkg}) left black: its ${shot.width}x${shot.height} picture cannot be placed " +
@@ -378,27 +432,33 @@ class Screen(
      * its password fields. Null when a tree cannot be read. The system places all of them with the
      * same copy of the window's position, so a picture laid down by the first two is under its masks.
      */
-    private fun layout(ws: List<Win>): List<List<Rect>>? = try {
-        ws.map { w ->
+    private fun layout(ws: List<Win>): List<List<Rect>>? = ws.map { w ->
+        try {
             // ponytail: one window that cannot be read stops every frame, in Whole phone scope too. If a phone
             // has such a window all the time, leave that one black instead: no picture of it is taken then.
-            val root = w.root ?: throw TreeUnreadable("no root")
+            val root = w.root ?: throw TreeUnreadable("it gives Android nothing to read")
             val fields = mutableListOf<Rect>()
             walk(root, null, fields)
             listOf(Rect().also(root::getBoundsInScreen), Rect().also(root::getBoundsInWindow)) + fields
+        } catch (e: TreeUnreadable) {
+            why = "${name(w)} cannot be read (${e.message})"
+            return null
         }
-    } catch (_: TreeUnreadable) {
-        null
     }
 
     override suspend fun tree(): List<AxNode> {
         val t = target ?: return emptyList()
-        if (!service.screenUsable()) throw TreeUnreadable("screen off or locked") // rule 11
-        val ws = service.readWindows() ?: throw TreeUnreadable("no window list")
-        val ids = drawn
-        return ws.filter { it.id in ids }.reversed().mapNotNull { w ->
-            val root = w.root ?: throw TreeUnreadable("no root")
-            if (w.pkg != t.pkg) null else walk(root, t.pkg, mutableListOf())
+        try {
+            if (!service.screenUsable()) throw TreeUnreadable("screen off or locked") // rule 11
+            val ws = service.readWindows() ?: throw TreeUnreadable("no window list")
+            val ids = drawn
+            return ws.filter { it.id in ids }.reversed().mapNotNull { w ->
+                val root = w.root ?: throw TreeUnreadable("no root")
+                if (w.pkg != t.pkg) null else walk(root, t.pkg, mutableListOf())
+            }
+        } catch (e: TreeUnreadable) {
+            why = "${t.label} cannot be read for its list of controls (${e.message})"
+            throw e
         }
     }
 
@@ -439,8 +499,9 @@ class Screen(
      * costs the rest of the look's time and a second look.
      */
     private suspend fun shot(key: String, until: Long, call: (Executor, AccessibilityService.TakeScreenshotCallback) -> Unit): AccessibilityService.ScreenshotResult? {
-        val left = until - SystemClock.uptimeMillis()
-        if (left <= 0) throw Late()
+        // A lost answer never comes: not the whole of a long look is spent waiting for it.
+        val left = minOf(until - SystemClock.uptimeMillis(), Tuning.PICTURE_WAIT_MS)
+        if (left <= 0) throw Late("the look's time was up before the picture of $key was asked for")
         service.lastScreenshotAt = SystemClock.uptimeMillis()
         service.screenshots.incrementAndGet()
         val got = withTimeoutOrNull(left) {
@@ -453,16 +514,16 @@ class Screen(
                     override fun onFailure(errorCode: Int) = c.resume(Shot(null, errorCode))
                 })
             }
-        } ?: throw Late()
+        } ?: throw Late("the picture of $key did not come within $left ms")
         got.picture?.let { return it }
         lastRefusal = got.refusal
-        if (got.refusal == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) throw Late()
+        if (got.refusal == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) throw Late("Android refused the picture of $key as too soon after the last one")
         Log.w(TAG, "screenshot of $key refused: code ${got.refusal}")
         return null
     }
 
     /** The look ran out of time (no answer, "too soon", too long between its reads): no frame from it, not a black window. */
-    private class Late : Exception()
+    private class Late(why: String) : Exception(why)
 
     private companion object {
         const val TAG = "Freefall"

@@ -521,6 +521,32 @@ class ActingTest {
 
     // ---- the service around a task ---------------------------------------------------------
 
+    /**
+     * A task given when no picture of the screen can be made is refused, and the refusal says why. Its
+     * text does not go to the brain, which could only answer "needs Screen Recording", the Mac's words.
+     */
+    @Test fun aTaskWithNoPictureIsRefusedWithTheReason() {
+        default()
+        val seen = Seen()
+        s.hooks = seen
+        s.brainConfig = brainConfig("fake:demo")
+        try {
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("screen off", 10_000) { (!s.getSystemService(PowerManager::class.java).isInteractive).takeIf { it } }
+            val e = runCatching { runBlocking { s.task("search for Jev", Mode.DryRun) } }.exceptionOrNull()
+            assertTrue("$e", e is IllegalStateException)
+            assertEquals("No picture of the screen: the phone is locked or its screen is off.", e!!.message)
+        } finally {
+            awake()
+        }
+        Thread.sleep(3_000)
+        assertTrue("the brain got the text: ${seen.states} ${seen.says} ${seen.errors}", seen.states.isEmpty() && seen.says.isEmpty() && seen.errors.isEmpty())
+        // With a picture, the same session takes the task.
+        default()
+        runBlocking { s.task("search for Jev", Mode.DryRun) }
+        waitFor("task done", 30_000) { seen.states.takeIf { "done" in it } }
+    }
+
     /** Turned off, the service ends its session and takes no task; turned on again, the next task runs (the brain is one per process). */
     @Test fun taskAfterTheServiceWasOffAndOn() {
         default()

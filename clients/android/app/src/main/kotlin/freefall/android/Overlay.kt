@@ -367,6 +367,8 @@ class Overlay(
         b.title.text = if (hearing) "Listening" else state.name
         b.step.text = step.orEmpty(); b.step.visibility = if (step.isNullOrEmpty()) View.GONE else View.VISIBLE
         b.caption.text = caption.orEmpty(); b.caption.visibility = if (caption.isNullOrEmpty()) View.GONE else View.VISIBLE
+        // An error is shown whole: it is what the user reads out when a task did not start.
+        b.caption.maxLines = if (state == State.Error) 8 else 3
         b.info.contentDescription = listOfNotNull("Freefall: ${b.title.text}", step, caption, "Tap to give a task, hold to talk").joinToString(". ")
         b.info.visibility = if (bubbleOn) View.VISIBLE else View.GONE
         b.stop.visibility = if (claims > 0) View.VISIBLE else View.GONE

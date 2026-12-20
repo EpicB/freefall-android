@@ -39,6 +39,12 @@ import kotlinx.coroutines.withContext
  * The model never sees this screen (rules 5 and 9: Seeing.kt and Acting.kt leave out this app's windows).
  */
 class MainActivity : Activity() {
+    companion object {
+        /** The bubble takes tasks over any other screen, not over this one (FreefallService.OWN_SCREEN). */
+        internal const val SERVICE_ON = "Freefall's service is on. To give a task, go to the home screen or the app you want help with, then tap the Freefall bubble."
+        private const val MIC_REQUEST = 1
+    }
+
     private lateinit var settings: Settings
     private lateinit var keys: Keys
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -221,7 +227,7 @@ class MainActivity : Activity() {
         }
         scope.launch {
             FreefallService.connected.collect { s ->
-                status?.text = if (s != null) "Freefall's service is on." else "Freefall's service is off. Turn it on to give tasks."
+                status?.text = if (s != null) SERVICE_ON else "Freefall's service is off. Turn it on to give tasks."
             }
         }
     }
@@ -310,6 +316,4 @@ class MainActivity : Activity() {
     }
 
     private var replacing = false
-
-    private companion object { const val MIC_REQUEST = 1 }
 }

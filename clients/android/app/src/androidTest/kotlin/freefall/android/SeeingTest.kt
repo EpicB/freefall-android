@@ -299,6 +299,37 @@ class SeeingTest {
         assertEquals("grabs that were slowed", 10, slowed)
     }
 
+    @Test fun rule4_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen() {
+        // A real phone reads the screen more slowly than the emulator: the first one tried sent no frame at
+        // all under Tuning.LOOK_MAX_MS. Here one read of the fixture in every look is that slow. With no
+        // password field on screen the frame comes all the same (Tuning.LOOK_MAX_PLAIN_MS); with one on
+        // screen there is none, and the reason says which limit it was.
+        for (password in listOf(false, true)) {
+            val t = if (password) fixture() else fixture("no_password")
+            val app = windowOf(FIXTURE).id
+            for (target in listOf(t, null)) {
+                var reads = 0 // of the fixture's tree
+                val sc = Screen(s, target, walk = { root, pkg, into ->
+                    if (root.windowId == app && ++reads % 2 == 0) SystemClock.sleep(Tuning.LOOK_MAX_MS + 100)
+                    readTree(root, pkg, into)
+                })
+                val what = "password field $password, scope $target"
+                if (password) {
+                    val whys = (1..3).map { assertNull("a frame from a slow look ($what)", runBlocking { sc.grab() }); sc.why }
+                    Log.i("FFTEST", "slow looks, $what: $whys")
+                    assertTrue("$whys", whys.any { it != null && "the limit is ${Tuning.LOOK_MAX_MS} ms while a password field is on screen" in it })
+                } else {
+                    // Three goes: the platform can lose a picture's answer by itself.
+                    val f = (1..3).firstNotNullOfOrNull { runBlocking { sc.grab() } }
+                    assertNotNull("no frame from a slow look ($what): ${sc.why}", f)
+                    assertNull("a reason left after a frame", sc.why)
+                    assertTrue(picture(f!!).count(FIXTURE_COLOR) > 10_000)
+                }
+                assertTrue("no look was slowed ($what)", reads >= 2)
+            }
+        }
+    }
+
     @Test fun rule4_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw() {
         // A node is where its view is now; the pixels are what the app drew last, a display frame or more
         // behind. So no picture is asked for until Tuning.SETTLE_MS after the trees were read. No frame
@@ -465,6 +496,8 @@ class SeeingTest {
         grabFrame(whole); grabFrame(app)
         failing = true
         repeat(3) { runBlocking { assertNull(whole.grab()); assertNull(app.grab()) } }
+        // The reason names the window, for the user to read (FreefallService.begin).
+        for (sc in listOf(whole, app)) assertTrue("${sc.why}", sc.why!!.endsWith("cannot be read (test)"))
         assertThrows(TreeUnreadable::class.java) { runBlocking { app.tree() } }
         // Only the status bar unreadable: still no frame in Whole phone scope.
         val systemUi = Screen(s, null, walk = { root, pkg, into ->
@@ -472,6 +505,10 @@ class SeeingTest {
             readTree(root, pkg, into)
         })
         repeat(3) { runBlocking { assertNull(systemUi.grab()) } }
+        assertTrue("${systemUi.why}", "com.android.systemui" in systemUi.why!! && systemUi.why!!.endsWith("cannot be read (test)"))
+        // And once a frame comes, no reason is left.
+        grabFrame(whole.also { failing = false })
+        assertNull(whole.why)
     }
 
     @Test fun frameShapeAndCount() {
