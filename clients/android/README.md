@@ -14,6 +14,38 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr
 `local.properties` (not committed) holds `sdk.dir`. The release APK is
 `app/build/outputs/apk/release/app-release.apk`, signed with this machine's debug key.
 
+## `:core` (phase 3)
+
+Plain Kotlin, no Android: the protocol and the session logic. `./gradlew :core:test` runs on the PC
+in about 7 s. It needs the repo venv (`.venv/bin/python` at the repo root; Gradle passes it as
+`FREEFALL_PYTHON`); without it the tests fail, they never skip.
+
+- `Protocol.kt`: wire types, envelope, `>BdI` media header, owner proof (HMAC-SHA256).
+- `Lines.kt`: the line parser (lines.rs plus the show lines `point`, `circle`, `arrow`, `highlight`, `clear`).
+- `Elements.kt`: frame-to-screen mapping, element table and its privacy rules.
+- `Consent.kt`: recipient names (provider and decider; never `stt`, as this client sends no audio) and the consent gate.
+- `Device.kt`: the three device interfaces (`Capture`, `Accessibility`, `Input`), `Hooks` for the UI, and the loopback `Transport`.
+- `Session.kt`: one single-use session: create, proof both ways, consent, frames, tables, commands, confirmations, Stop, mode checks.
+
+`RealBrainTest` starts `clients/scripts/fake_brain.py` (the real brain, scripted fake model, no
+network beyond 127.0.0.1) once per test, with a random token, an empty environment, and a new
+`HOME` and `--data-dir` under `core/build/test-tmp/`. Every outgoing message, fake or real brain,
+is checked against `protocol/freefall-protocol.v1.json` (draft 2020-12). Timers are tested in
+virtual time.
+
+Pinned versions: OkHttp 5.3.2 (also `:app`'s androidTest), kotlinx.serialization plugin 2.3.20 and
+json 1.9.0, kotlinx.coroutines 1.10.2. Tests only: kotlinx-coroutines-test 1.10.2,
+com.networknt json-schema-validator 1.5.8 (absent from `:app:dependencies --configuration
+releaseRuntimeClasspath`).
+
+Notes for later phases:
+- `:app` implements `Capture`, `Accessibility`, `Input` and `Hooks`, builds a `Session` with a
+  `LoopbackTransport(port)` and the token the embedded brain started with, calls `start()`, then
+  `captureOnce()` on screen changes and a heartbeat while a task runs, `sendText()`, `stop()` and `close()`.
+- Coordinates handed to `:core` (node rects, frame region) are screen pixels; `:core` converts.
+- A gesture the user interrupts throws `UserInterrupted`; a device refusal throws `DeviceError(code)`.
+- Start the embedded brain with `stt: "off"` (phase 7): nothing on Android sends audio.
+
 ## Test emulator
 
 `./emulator.sh` starts the `freefall_test` AVD headless on port 5584, detached, and returns once
