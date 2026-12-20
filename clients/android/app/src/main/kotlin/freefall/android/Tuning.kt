@@ -99,6 +99,10 @@ object Tuning {
     /** The box asks for the keyboard again after this long while it is not up, at most [KEYBOARD_TRIES] times in all. */
     const val KEYBOARD_RETRY_MS = 500L
     const val KEYBOARD_TRIES = 4
+    /** After the display turns, the windows' real places are measured again this long after. */
+    const val REFIT_SETTLE_MS = 500L
+    /** A window that is not where its params put it is laid out again at most this many times in a row. */
+    const val REMEASURE_TRIES = 3
     /** While marks are up, password fields are looked for again this often (rule 4). */
     const val INK_RECHECK_MS = 250L
     const val INK_DOT_DP = 10

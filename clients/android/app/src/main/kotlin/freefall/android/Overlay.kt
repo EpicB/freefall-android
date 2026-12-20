@@ -35,6 +35,7 @@ import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
+import android.window.OnBackInvokedDispatcher
 import freefall.core.Gesture
 import freefall.core.Hooks
 import freefall.core.Ink
@@ -107,13 +108,16 @@ class Overlay(
     private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, dm)
     private fun display(): Rect = wm.maximumWindowMetrics.bounds
 
+    /** main: the display our windows were last fitted to ([refit]). */
+    private var fitted = display()
+
     private fun ui(block: () -> Unit) {
         main.post { if (!closed) try { block() } catch (e: Exception) { Log.w(TAG, "overlay view", e) } }
     }
 
     // ---- own windows and their rectangles (main) ----------------------------------------------
 
-    private class Shown(val lp: WindowManager.LayoutParams) { var off: Point? = null; var rect = Rect() }
+    private class Shown(val lp: WindowManager.LayoutParams) { var off: Point? = null; var rect = Rect(); var odd = 0 }
 
     /** This app's windows that take touches. The ink layer is not here: it takes none. */
     private val shown = mutableMapOf<View, Shown>()
@@ -126,12 +130,18 @@ class Overlay(
         flags or FLAG_NOT_TOUCH_MODAL or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT,
     ).apply { gravity = Gravity.TOP or Gravity.START; fitInsetsTypes = 0 }
 
-    /** Where the window at `s.lp` is on screen; before its first layout, also as far lower as the status bar is high. */
+    /** How far right of and below its params the system can put a window of ours: the status bar and the display cutout (README, "Device facts"). */
+    private fun insets(): Point = wm.currentWindowMetrics.windowInsets
+        .getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).let { Point(it.left, it.top) }
+
+    /** The same for one window: as measured, else [insets]. */
+    private fun offset(s: Shown): Point = s.off ?: insets()
+
+    /** Where the window at `s.lp` is on screen; before it is measured, also as far right and down as [insets]. */
     private fun predicted(s: Shown): Rect {
         val r = Rect(s.lp.x, s.lp.y, s.lp.x + s.lp.width, s.lp.y + s.lp.height)
         val off = s.off
-        if (off != null) r.offset(off.x, off.y)
-        else r.bottom += wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.statusBars()).top
+        if (off != null) r.offset(off.x, off.y) else insets().let { r.right += it.x; r.bottom += it.y } // not measured yet: both places are own
         return r
     }
 
@@ -142,31 +152,47 @@ class Overlay(
         lp.height = v.measuredHeight
     }
 
-    private fun place(lp: WindowManager.LayoutParams, x: Int, y: Int) {
-        val d = display()
-        lp.x = x.coerceIn(0, (d.width() - lp.width).coerceAtLeast(0))
-        lp.y = y.coerceIn(0, (d.height() - lp.height).coerceAtLeast(0))
+    /** Keeps the window inside the display at the place the system really gives it (rule 7: Stop cannot leave the screen). */
+    private fun place(s: Shown, x: Int, y: Int) {
+        val d = display(); val o = offset(s)
+        s.lp.x = x.coerceIn(0, (d.width() - s.lp.width - o.x).coerceAtLeast(0))
+        s.lp.y = y.coerceIn(0, (d.height() - s.lp.height - o.y).coerceAtLeast(0))
     }
 
     /** Shows a window that takes touches; its rectangle is own before it shows (rule 5). Throws when it cannot be shown. */
     private fun show(v: View, x: Int, y: Int, flags: Int, soft: Int = 0) {
         val lp = params(flags).apply { softInputMode = soft }
         size(v, lp)
-        place(lp, x, y)
-        val s = Shown(lp).also { it.rect = predicted(it) }
+        val s = Shown(lp)
+        place(s, x, y)
+        s.rect = predicted(s)
         shown[v] = s
         publish()
         try { addWindow(v, lp) } catch (e: Exception) { shown.remove(v); publish(); throw e }
         if (listened.add(v)) v.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> exact(v) }
     }
 
-    /** The window's real place, from the view (an overlay can land lower than asked: README, "Device facts"). */
+    /**
+     * The window's real place, from the view (an overlay can land lower than asked: README, "Device facts").
+     * A place that the params and [insets] cannot explain is not believed: after a turn the system can tell the
+     * view its old place late, when the window has already moved (README, "Device facts"). Then both places are
+     * own (rule 5), and the system is asked again.
+     */
     private fun exact(v: View) {
         val s = shown[v] ?: return
         if (!v.isAttachedToWindow) return
         val p = IntArray(2).also(v::getLocationOnScreen)
-        s.off = Point(p[0] - s.lp.x, p[1] - s.lp.y)
-        s.rect = Rect(p[0], p[1], p[0] + v.width, p[1] + v.height)
+        val at = Rect(p[0], p[1], p[0] + v.width, p[1] + v.height)
+        val off = Point(p[0] - s.lp.x, p[1] - s.lp.y)
+        if (off == s.off || insets().let { off.x in 0..it.x && off.y in 0..it.y }) { s.off = off; s.rect = at; s.odd = 0 }
+        else {
+            s.off = null; s.rect = at.apply { union(predicted(s)) }
+            // ponytail: REMEASURE_TRIES in a row, then both places stay own until the window is moved or the display turns.
+            if (s.odd++ < Tuning.REMEASURE_TRIES) {
+                Log.i(TAG, "a window at ${p[0]}, ${p[1]} was put at ${s.lp.x}, ${s.lp.y}: laid out again")
+                v.post { if (shown[v] === s && v.isAttachedToWindow) wm.updateViewLayout(v, s.lp) }
+            }
+        }
         publish()
     }
 
@@ -174,7 +200,7 @@ class Overlay(
     private fun move(v: View, x: Int, y: Int) {
         val s = shown[v] ?: return
         size(v, s.lp)
-        place(s.lp, x, y)
+        place(s, x, y)
         s.rect = Rect(s.rect).apply { union(predicted(s)) }
         publish()
         wm.updateViewLayout(v, s.lp)
@@ -187,6 +213,28 @@ class Overlay(
         if (shown.remove(v) == null) return
         try { wm.removeViewImmediate(v) } catch (e: Exception) { Log.w(TAG, "remove", e) }
         publish()
+    }
+
+    /**
+     * The display turned or changed size: every window of ours goes back inside it, at the same share of it.
+     * Until then Stop could be off the screen (rule 7). Marks placed for the old display go.
+     */
+    fun refit() = ui {
+        val old = fitted; val d = display()
+        if (d == old) return@ui
+        fitted = d
+        Log.i(TAG, "display $old -> $d")
+        inkView?.clear()
+        for ((v, s) in shown.toList()) {
+            val right = s.lp.x + s.lp.width + offset(s).x >= old.width() - 1
+            s.off = null; s.odd = 0 // measured on the old display
+            move(v, if (right) d.width() else s.lp.x * d.width() / old.width(), s.lp.y * d.height() / old.height())
+        }
+        // The pill again, by its own rule: it must not land on Stop.
+        pill?.root?.let { r -> if (shown[r] != null) pillAt(r).let { move(r, it.x, it.y) } }
+        // The system moves the windows too while it turns, and can report an old place late: their real places once that is over.
+        // ponytail: one re-measure after a fixed wait, and exact() catches a place that does not fit whenever a layout pass shows it.
+        main.postDelayed({ if (!closed) shown.keys.toList().forEach(::exact) }, Tuning.REFIT_SETTLE_MS)
     }
 
     // ---- views ------------------------------------------------------------------------------
@@ -312,7 +360,7 @@ class Overlay(
             return
         }
         // At the right edge it stays there as it grows or shrinks.
-        val atRight = s.lp.x + s.lp.width >= d.width() - 1
+        val atRight = s.lp.x + s.lp.width + offset(s).x >= d.width() - 1
         size(b.root, s.lp)
         move(b.root, if (atRight) d.width() else s.lp.x, s.lp.y)
     }
@@ -343,10 +391,15 @@ class Overlay(
      * while any claim is held. Returns the claim's release (any thread, once or more), or null when
      * Stop cannot be shown. A new task also clears the last one's error.
      */
-    suspend fun claimStop(): (() -> Unit)? = withContext(Dispatchers.Main) {
+    suspend fun claimStop(): (() -> Unit)? =
+        // In two steps: withContext(NonCancellable + Dispatchers.Main) alone would still drop the result of a
+        // caller cancelled meanwhile, and the claim it took could never be released.
+        withContext(NonCancellable) { claimOnMain() }
+
+    private suspend fun claimOnMain(): (() -> Unit)? = withContext(Dispatchers.Main) {
         if (closed) return@withContext null
         claims++
-        if (failed) { failed = false; state = State.Thinking; caption = null }
+        if (failed || state == State.Done) { failed = false; state = State.Thinking; caption = null }
         render()
         if (shown[bubble.root] == null) {
             claims--
@@ -402,7 +455,10 @@ class Overlay(
         modes.getValue(Mode.DryRun).isChecked = true // rule 1
         whole.isChecked = true
         // Background acts only inside one app.
-        modes.getValue(Mode.Background).setOnCheckedChangeListener { _, on -> if (on) thisApp.isChecked = true }
+        modes.getValue(Mode.Background).setOnCheckedChangeListener { _, on ->
+            if (on) thisApp.isChecked = true
+            whole.isEnabled = !on; whole.alpha = if (on) 0.4f else 1f
+        }
         lateinit var b: Box
         val go = button("Go", GO) { go(b) }.apply { contentDescription = "Give the task" }
         b = Box(root, edit, modes, whole, thisApp, go)
@@ -420,6 +476,8 @@ class Overlay(
         try {
             // Focusable: it takes the keyboard while it is open, and only then.
             show(root, d.width(), d.height() / 8, 0, WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            // Back closes the box. A window of a service gets Back only through this callback (README, "Device facts").
+            root.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { closeBox() }
             box = b
             edit.requestFocus()
             // The keyboard is asked for once the window has the focus: asked before, it is ignored ("not served").
@@ -466,7 +524,8 @@ class Overlay(
                 withTimeoutOrNull(Tuning.KEYBOARD_GONE_MS) {
                     while (service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) delay(50)
                 }
-                service.task(text, mode, thisApp, service.driveConsent)
+                // Background acts only inside one app, whoever asks.
+                service.task(text, mode, thisApp || mode == Mode.Background, service.driveConsent)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -525,22 +584,29 @@ class Overlay(
             }
         }
         tick.run()
-        val d = display()
         val p = Pill(root, allow, cancel, tick)
         try {
             size(root, params(0))
-            // Top, or bottom when the bubble is there: the pill never covers Stop.
-            // ponytail: two places; a bubble taller than the screen's middle third could meet both. Place by free space if it grows.
-            val top = d.height() / 10
-            val bub = shown[bubble.root]?.rect
-            val y = if (bub != null && bub.top < top + root.measuredHeight && bub.bottom > top) d.height() - top - root.measuredHeight else top
-            show(root, (d.width() - root.measuredWidth) / 2, y, FLAG_NOT_FOCUSABLE)
+            pillAt(root).let { show(root, it.x, it.y, FLAG_NOT_FOCUSABLE) }
         } catch (e: Exception) {
             main.removeCallbacks(tick)
             throw e
         }
         pill = p
         return p
+    }
+
+    /**
+     * Where the pill goes: top, or bottom when the bubble is at the top, so the pill never covers Stop. In screen
+     * pixels: a new window can land lower than asked (README, "Device facts"), which the top place allows for.
+     */
+    // ponytail: two places; a bubble in the middle of a low (turned) display can meet both. Place by free space if it grows.
+    private fun pillAt(root: View): Point {
+        val d = display()
+        val top = d.height() / 10
+        val bub = shown[bubble.root]?.rect
+        val covers = bub != null && bub.top < top + root.measuredHeight + insets().y && bub.bottom > top
+        return Point((d.width() - root.measuredWidth) / 2, if (covers) d.height() - top - root.measuredHeight else top)
     }
 
     private fun closePill(p: Pill) {
@@ -552,9 +618,16 @@ class Overlay(
     // ---- hooks: main-thread state, posted ----------------------------------------------------
 
     override fun label(label: String, detail: String?) = ui {
-        val known = State.entries.firstOrNull { it.name == label }
-        if (known != null && !failed) state = known
-        step = detail ?: label.takeIf { known == null }
+        if (label == "Listening") {
+            // The brain's idle label. This phone's microphone is closed then (phase 8 opens it only while the user
+            // holds the bubble), so the bubble does not say Listening: a finished task keeps its Done or its Error.
+            if (!failed && state != State.Done) state = State.Idle
+            step = null
+        } else {
+            val known = State.entries.firstOrNull { it.name == label }
+            if (known != null && !failed) state = known
+            step = detail ?: label.takeIf { known == null }
+        }
         render()
     }
 
@@ -702,7 +775,9 @@ class Overlay(
         val h = measure.fontSpacing + 2 * pad
         val d = display()
         val left = (box.centerX() - w / 2).coerceIn(0f, (d.width() - w).coerceAtLeast(0f))
-        val top = if (on) box.centerY() - h / 2 else box.bottom + pad
+        // Under the shape, or above it when that would be off the bottom of the screen.
+        val below = box.bottom + pad
+        val top = if (on) box.centerY() - h / 2 else if (below + h > d.height()) box.top - pad - h else below
         return RectF(left, top, left + w, top + h)
     }
 

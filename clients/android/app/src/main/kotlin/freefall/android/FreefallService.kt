@@ -122,6 +122,12 @@ class FreefallService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    /** The display turned or changed size: the overlay's windows go back inside it (rule 7: Stop stays on screen). */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        overlay?.refit()
+    }
+
     override fun onUnbind(intent: android.content.Intent?): Boolean {
         current.compareAndSet(this, null)
         return super.onUnbind(intent)

@@ -414,7 +414,9 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
   button. It starts at the right edge, mid height, and can be dragged. A tap opens the task box.
   The hooks only post to the main thread; nothing on the main thread waits for the session.
 - **Task box.** A text field, the mode (Dry-run checked, rule 1), the scope (Whole phone checked),
-  Go and Close. Picking Background checks This app. The box is the only focusable window, so it
+  Go and Close. Picking Background checks This app and greys out Whole phone (the brain allows
+  Background only with a target app); `give()` also forces This app for Background. Back closes
+  the box. The box is the only focusable window, so it
   takes the keyboard while it is open and never otherwise; the keyboard is asked for once the
   window has the focus, and asked again while it is not up (see "Device facts"). Go closes the
   box, waits (at most 1 s) for the keyboard's window to go, then calls `service.task(text, mode, thisApp, service.driveConsent)` off the main thread. A
@@ -427,9 +429,11 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
   refused with `IllegalStateException` (rule 7); Dry-run and Guide go on. Stop cancels the
   `task()` calls still being set up, then calls `service.stop()`. While Stop shows, the task box
   does not open, so nothing of ours covers Stop; the pill goes to the bottom of the screen when the
-  bubble is at the top. Stop does not use `service.hooks`.
+  bubble is at the top. Stop does not use `service.hooks`. A `task()` that is cancelled while it
+  takes the claim still gets it, and gives it back (`claimStop()`; see "Device facts").
 - **Volume Down twice** within 1 s calls the same Stop while a task's frames run. `onKeyEvent`
-  always returns false. See "Device facts": on the emulator the keys never arrive.
+  always returns false, so the system gets the keys too and the volume changes. Real key presses
+  arrive there; injected ones never do (see "Device facts").
 - **Pill.** The summary, a countdown, Allow and Cancel. One at a time. An Allow in its first 500 ms
   is not counted (the Mac's `approveSettle`). The countdown ending is Cancel; `:core` also gives up
   after the shorter of `countdown_s` and 10 s and cancels the call, and the pill comes down in
@@ -439,11 +443,22 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
   and the show lines (6 s; `clear` removes them). Rule 4: before a mark is drawn, every other
   app's password fields are read off the main thread; a mark that would touch one, or any mark
   when a tree cannot be read, is not drawn. Every 250 ms while marks are up the check is made
-  again and marks over a field are taken down. `draw` and `draw.visible` are not announced.
+  again and marks over a field are taken down. A label that would fall below the display goes
+  above its mark. `draw` and `draw.visible` are not announced.
 - **Rule 5.** Every window that takes touches is in `service.ownRects` before it is added, and when
   it moves both places are until the move is done. Own windows are cut out of frames by
   `visibleScope` (phase 4), and the tree reads only the target's windows, so none of them is in a
   frame, an element table, or a touch or typing target.
+- **Places.** A window is placed and clamped with the distance the system adds to its params
+  (`offset()`: as measured for that window, before that `insets()`), so a drag cannot take Stop off
+  the screen. When the display turns, `FreefallService.onConfigurationChanged` calls
+  `Overlay.refit()`: marks go, every window is fitted to the new display (one at the right edge
+  stays there), the pill is placed again by its own rule, and `Tuning.REFIT_SETTLE_MS` later the
+  real places are measured again. A measured place that the params and `insets()` cannot explain is
+  not believed ("Device facts": a turn of the display): both places are own, and the window is laid
+  out again, at most `Tuning.REMEASURE_TRIES` times in a row.
+- **State.** The brain's idle label `Listening` shows as Idle, and leaves Done and Error showing;
+  the bubble's Listening state is kept for phase 8's recogniser. A new task clears Done and Error.
 
 ### Notes for phases 7 and 8
 
@@ -455,7 +470,14 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
 - Phase 7: `Overlay.showBubble(false)` hides the bubble (Stop still shows while a task runs).
 - Phase 8 (voice): the box is the one place that takes text; a spoken task can call
   `Overlay.give(text, mode, thisApp)`, which does the same as Go.
-- On a real phone, check the double Volume Down by hand: it could not be tested here.
+- On a real phone, check the double Volume Down by hand as well: here it is tested with a virtual
+  keyboard, not with a phone's own keys.
+- A new window that takes touches goes through `show()`, so it is own before it shows and is
+  clamped to the display. Back reaches it only through an `OnBackInvokedCallback`.
+- A result from the main thread for a caller that may be cancelled: `withContext(NonCancellable) {
+  withContext(Dispatchers.Main) { … } }`, in two steps ("Device facts").
+- Phase 7: the task box is taller than a turned screen; make it scroll. Apply the default mode and
+  scope from the settings to the box.
 
 ### Where phase 6 differs from PLAN.md
 
@@ -470,8 +492,25 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
 - The pill ignores an Allow in its first 500 ms, as the Mac app does.
 - While Stop shows, the task box does not open, and the pill avoids the bubble: PLAN does not say
   what may cover Stop.
-- Volume Down twice is tested by handing the events to `onKeyEvent`: real presses do not reach it
-  on the emulator.
+- Volume Down twice is tested twice: by handing the events to `onKeyEvent`
+  (`volumeDownTwiceStops`), and with real key presses from a virtual keyboard
+  (`volumeDownTwiceOnARealKeyStops`).
+- The windows are fitted again when the display turns; PLAN says only that frames need nothing
+  special for rotation.
+- Whole phone cannot be picked with Background in the box.
+
+### Known limits (phase 6)
+
+- Between a turn of the display and `onConfigurationChanged`, the own rectangles are those of the
+  old display. A mark worked out during a turn can sit at a stale place for up to 6 s.
+- A command that names a frame taken just before a turn is mapped with that frame's size. A
+  session keeps the display size it was created with.
+- The pill has two places: the top, or the bottom when the bubble is at the top.
+- The task box is taller than a turned screen (phase 7).
+- Back in the task box was run on Android 16 only. The double Volume Down was run with a virtual
+  keyboard on the emulator, not with a phone's own keys.
+- After `Tuning.REMEASURE_TRIES` tries in a row, a window whose measured place still does not fit
+  its params keeps both places own until it is moved or the display turns.
 
 ### Breaks (phase 6)
 
@@ -482,6 +521,15 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
 | rule 5: `Screen.grab` given another package and no own rects | rule5_ownWindowsAreBlackInFramesAndInNoTable (the bubble not black in a Whole phone frame) |
 | rule 6: a pill that cannot be shown is not an error | rule6_aPillThatCannotShowIsNo (no reply within 3 s) |
 | rule 7: no Stop check in `task()` | rule7_actingModesAreRefusedWhenStopCannotShow (Background went on to consent) |
+| rule 7: `refit()` not called when the display turns | rule7_stopStaysOnScreenWhenTheDisplayTurns (Stop at 932, 1279 on a 2400x1080 display) |
+| rule 7: `place()` clamps without the system's offset | rule7_stopCannotBeDraggedOffTheScreen (Stop at y 2378 to 2504 of 2400) |
+| rule 7: `claimStop()` without `NonCancellable` | stopIsGivenBackWhenATaskIsCancelledAsItStarts (Stop stays up) |
+| rule 7: no `flagRequestFilterKeyEvents` | volumeDownTwiceOnARealKeyStops (no `Paused`); volumeDownTwiceStops still passes |
+| rule 5: `exact()` believes every measured place | rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack (the bubble stays where the test moved it) |
+| rule 1: Whole phone stays enabled with Background | rule1_theBoxDefaultsToDryRunAndWholePhone |
+| a label below the display is not moved above its mark | rule4_noMarkOverAPasswordField (the label ends at y 2486 of 2400) |
+| the idle label `Listening` taken as the Listening state | theBrainsIdleLabelIsNotShownAsListening |
+| no back callback on the task box | backClosesTheBox |
 
 ## Test emulator
 
@@ -765,12 +813,17 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
 - **Own overlays in the display screenshot.** They are there: Stop's red read back as `ffd93025`
   from `takeScreenshot` (*verify*). In frames they are black.
 - **Marks.** On the display, in no frame of either scope (*verify*).
-- **Volume keys do not reach `onKeyEvent`.** *Verified, negative.* With the service on
-  (`canRequestFilterKeyEvents`, `flagRequestFilterKeyEvents`; `dumpsys accessibility` shows
-  capabilities 169, which has the key-filter bit), neither `input keyevent KEYCODE_VOLUME_DOWN`
-  nor `KEYCODE_A`, nor a console hardware key (`emu event send EV_KEY:KEY_VOLUMEDOWN:1 …`), called
-  `onKeyEvent`; the volume changed and the volume panel showed. The cause was not found. The Stop
-  button stays; a real phone needs a check by hand.
+- **Volume keys reach `onKeyEvent`; injected keys do not** (*verify*). With the service on
+  (`canRequestFilterKeyEvents`, `flagRequestFilterKeyEvents`), a key pressed on a hardware
+  keyboard is handed to `onKeyEvent` before the system acts on it. A key injected with
+  `input keyevent` skips accessibility key filters by design, so it proves nothing either way: an
+  earlier negative finding here came from injected keys (a console
+  `event send EV_KEY:KEY_VOLUMEDOWN` did not arrive either; that was not looked into). Tests get
+  real keys from a virtual keyboard: `/system/bin/uinput -`, started through
+  `UiAutomation.executeShellCommandRw` (`Keys` in `OverlayTest`). In
+  `volumeDownTwiceOnARealKeyStops` two presses stop a running task and the system still shows its
+  volume panel; without `flagRequestFilterKeyEvents` that test fails. A phone's own keys were not
+  tried: no phone was attached.
 - **The keyboard for an overlay.** `showSoftInput` before the window has the focus is ignored
   ("not served"). Asked for when the box's window gets the focus (by `showSoftInput` or by the
   insets controller's `show(ime())`), it comes up as a rule, but in about one full run of two the
@@ -782,6 +835,28 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
 - **UiAutomation.** `getInstrumentation().uiAutomation` without
   `FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES` switches this app's service off; tests use
   `Device.automation`.
+- **Where an overlay lands.** At its params plus the display cutout's inset: (0, 136) upright and
+  (136, 0) turned left (rotation 90) on this emulator; the status bar (74 px high when turned) adds
+  nothing. `insets()` in `Overlay.kt` (status bars and cutout: (0, 136) and (136, 74)) is at least
+  that, and stands in until a window is measured. With `FLAG_LAYOUT_NO_LIMITS` the system does not
+  keep a window on the display: `place()` does.
+- **A turn of the display.** The service hears of it in `onConfigurationChanged`, when
+  `maximumWindowMetrics` already has the turned display. The system first lays our windows out
+  with their old params on the new display and tells each view its place; `refit()` then moves
+  them. That first report can reach a view after the move's own answer: the view then says it is
+  at the old params' place (`getLocationOnScreen` gave the bubble at 900, 1105 when its params
+  were 1948, 497), while the system's window list (`AccessibilityService.getWindows()`) has it at
+  the new place, and this lasts until the window is laid out again. On the test emulator it showed in 7 of 17 runs of the turn test. `exact()` does
+  not believe such a place, and `rule7_stopStaysOnScreenWhenTheDisplayTurns` also asks the
+  system's window list.
+- **Back in an overlay window.** A window added by the service gets Back only through
+  `findOnBackInvokedDispatcher().registerOnBackInvokedCallback`, with
+  `android:enableOnBackInvokedCallback="true"` on the application (`backClosesTheBox`). Run on
+  Android 16 only.
+- **A result for a cancelled caller.** `withContext(NonCancellable + Dispatchers.Main) { … }` loses
+  its result when the caller was cancelled meanwhile; `withContext(NonCancellable) {
+  withContext(Dispatchers.Main) { … } }` returns it
+  (`stopIsGivenBackWhenATaskIsCancelledAsItStarts`).
 
 ### Commands
 
@@ -793,10 +868,10 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 70 tests and takes about 3 min 45 s: `ActingTest` 27, `EmbeddedBrainTest` 4,
-`OverlayTest` 14, `SeeingTest` 25. `:core:test` is 40 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 77 tests and takes about 4 min: `ActingTest` 27, `EmbeddedBrainTest` 4,
+`OverlayTest` 21, `SeeingTest` 25. (Gradle's own last line says 79: it counts the two skipped tests twice.) `:core:test` is 40 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
-in one run of five.
+in one run of five, the one the review of phase 6 found in one run of three.
 
 `SeeingTest` (about 2 minutes) turns the service on in its setup through the
 instrumentation shell and puts both settings back afterwards. Its `measure` test logs what a grab
