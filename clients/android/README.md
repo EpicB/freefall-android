@@ -749,14 +749,16 @@ Files: `app/.../Voice.kt` (`AndroidRecogniser`, `AndroidSpeaker`, `offlineVoice`
 (`toRunningTask`, `spoken` through `task()`), `MainActivity.kt` (the disclosure's Voice part, the
 Voice section), `Settings.kt` (`speakReplies`), `Tuning.kt` (`HOLD_MS`, `LISTEN_MAX_MS`,
 `RESULT_WAIT_MS`), `AndroidManifest.xml` (`RECORD_AUDIO`, the two `<queries>` intents), and in
-`:core` `Device.kt` (`Recogniser`, `VoiceOff`). Tests: `VoiceTest.kt` (15) on the device,
+`:core` `Device.kt` (`Recogniser`, `VoiceOff`). Tests: `VoiceTest.kt` (16) on the device,
 `RealBrainTest.spokenTextReachesTheBrainAndASpokenStopStops` and `FakeRecogniser` (`Support.kt`)
 in `:core`. No Python file changed.
 
 ### How it works
 
-- **Hold to talk.** A touch held still on the bubble for `HOLD_MS` (400 ms) opens the recogniser;
-  letting go ends listening (`stopListening`) and the text is used. A shorter touch is still a
+- **Hold to talk.** A touch held still on the bubble for `HOLD_MS` (400 ms), or for the user's own
+  "touch and hold delay" from Android's accessibility settings when that is longer, opens the
+  recogniser; letting go ends listening (`stopListening`) and the text is used. From then the
+  recogniser has `RESULT_WAIT_MS` (3 s) to give its text; after that nothing was heard. A shorter touch is still a
   click (the box), a touch that moves past the slop is still a drag; once the hold has started,
   letting go is never a click. The long-click accessibility action listens too, until the end of
   speech or `LISTEN_MAX_MS` (15 s); the bubble's description ends "Tap to give a task, hold to
@@ -783,14 +785,19 @@ in `:core`. No Python file changed.
 - **The microphone.** `RECORD_AUDIO` is asked only from the app's Voice section ("Allow the
   microphone"). A hold without it opens nothing, and the bubble says "Voice is off: the microphone
   is not allowed. Allow it in the Freefall app, under Voice.". The section also says whether the
-  microphone is allowed and whether the phone has on-device recognition. The first-run page says
+  microphone is allowed and whether the phone has on-device recognition. After a request that
+  ended without the permission the line also says where to allow it in Android's settings (Apps,
+  Freefall, Permissions): Android stops asking after two refusals, and the button then brings no
+  question. The first-run page says
   that holding the bubble uses the microphone, that Android's on-device recognition makes the
   text on the phone, and that Freefall sends no audio anywhere.
 - **Spoken replies.** "Speak replies" is off by default. On, each `say` line is spoken with
   Android's text-to-speech as it arrives (queued) and shown as the caption either way. Stop (the
   button or Volume Down twice) silences it at once, and nothing is spoken until the next task
   claims Stop; a new hold silences it too. Only an installed voice for the phone's language with
-  `isNetworkConnectionRequired()` false is used (`offlineVoice`); turning the switch on asks the
+  `isNetworkConnectionRequired()` false is used (`offlineVoice`), and only once the engine has
+  taken it (`setVoice` succeeds: the engine's own default voice may be a network one, so with a
+  failed `setVoice` nothing is spoken); turning the switch on asks the
   engine, and with no such voice the switch goes back off and the section says so (rule 3). The
   engine is started only when the switch is turned on and when a line is to be spoken.
 - **Rule 5.** Listening opens no window: the bubble's title changes, nothing else is added.
@@ -831,6 +838,17 @@ in `:core`. No Python file changed.
   The test's `hold()` now waits for the bubble and 300 ms more; not seen since.
 - Speech on a real phone (hold, say a task, say "stop", Speak replies) is *not verified*: the
   emulator runs with `-no-audio`. See the manual steps below.
+- A tap that lasts longer than the hold delay (400 ms, or the user's own touch-and-hold delay
+  when longer) listens and does not open the box. `HOLD_MS` in `Tuning.kt` is the knob.
+- The choice of an offline voice trusts what the text-to-speech engine says about its voices
+  (`isNetworkConnectionRequired`, "not installed"): an engine that misreports them could still
+  use the network for a spoken reply. "Speak replies" is off unless the user turns it on.
+- On a real phone, letting go very soon after `Listening` appears may end in a recogniser error
+  and not in "Nothing heard." (*not verified*; on the emulator a 0.6 s hold and a 3 s hold both
+  end in "Nothing heard.").
+- The line that says where to allow the microphone after a refusal has no automated test (the
+  system's permission dialog cannot be answered from the test without `uiautomator`); it was
+  checked by hand (Device facts).
 
 ### Manual steps on a real phone
 
@@ -875,6 +893,32 @@ line, runs the named tests on debug, and puts the file back byte for byte).
 
 The first try of the text-routing break was not caught: a spoken "stop" sent as a new task still
 ends in Paused. The test now also counts consent asks (one session, one ask).
+
+The review made its own breaks the same way (its own script, kept outside the repository), each
+run against the tests named, on debug:
+
+| Break (review) | Failing tests |
+|---|---|
+| rules 6 and 3: a hold not ignored while the pill, question or box is up | rule6_rule3_speechAnswersNoQuestion |
+| rule 11: no `screenUsable()` check | rule11_noListeningWithTheScreenOff (`listening with the screen off`), rule11_noListeningWhileLocked (`listening while locked`) |
+| rule 11: the screen-off receiver does nothing | rule11_noListeningWithTheScreenOff (`the recogniser cancelled` not within 5 s) |
+| rule 7: Stop does not cancel listening | rule7_stopDuringListeningCancelsTheRecogniser |
+| no microphone check | noPermissionMeansNothingListens (the task went on to "No key for OpenRouter…") |
+| no recogniser check | noRecogniserMeansVoiceIsOff (the caption was "search for Jev") |
+| spoken replies while stopped | spokenRepliesAreOffByDefaultAndStopSilencesThem (`spoken after Stop … [two, three]`) |
+| "Speak replies" on by default | spokenRepliesAreOffByDefaultAndStopSilencesThem |
+| a network voice accepted | theVoiceChoiceRefusesANetworkVoice |
+| rule 1: a spoken task in Drive, not the stored default | rule1_aSpokenTaskUsesTheStoredDefaultDryRun (no Dry-run mark within 30 s) |
+| text not sent to the running task | aSpokenStopStopsTheRunningTask (`… started a new task …` 1 but was 2) |
+| text sent to the running task without `spoken` | aSpokenStopStopsTheRunningTask (no Paused within 10 s) |
+| the hold starts after `HOLD_MS` whatever the user's touch-and-hold delay | aHoldWaitsForTheUsersTouchAndHoldDelay (no box: the 1 s touch listened) |
+| `:core`: `spoken` left out of `input.text.append` | RealBrainTest.spokenTextReachesTheBrainAndASpokenStopStops (no Paused within 20 s) |
+
+One row held at first only when its tests ran one at a time. With the `screenUsable()` check
+removed and both rule-11 tests in one run, the screen-off test failed and left the fake
+recogniser open, so the locked test's hold was refused for that alone and the test passed.
+`VoiceTest`'s teardown now stops and waits until listening has closed (and puts the rest of the
+state back even when that wait fails); with it both tests fail under the break.
 
 ## The capture fix (found with the phase 7 APK)
 
@@ -1347,6 +1391,20 @@ airplane mode on, `RECORD_AUDIO` granted, the fixture in front, through the over
 - **A screen-off broadcast** reaches a receiver registered `RECEIVER_NOT_EXPORTED` (the rule-11 test
   sees listening cancelled, and fails when the receiver does nothing).
 - **`pm revoke … RECORD_AUDIO`** kills the app's process (the test's too); `pm grant` does not.
+- **The review, by hand on the release build** (airplane mode, no instrumentation):
+  - The first-run page has its Voice part above Agree. The Voice section starts with "The
+    microphone is not allowed, so holding the bubble does nothing." and the button.
+  - "Allow the microphone", then "Don't allow": the line gains "If the button below brings no
+    question from Android, allow the microphone in Android's settings: Apps, Freefall,
+    Permissions.". Android asked a second time; after the second "Don't allow" a third press
+    brought no question at all (the focus stayed on Freefall's screen) and the line stayed.
+  - After `pm grant` (as allowing it in Android's settings does) and coming back to the screen:
+    "The microphone is allowed." and no button.
+  - A 3 s touch on the bubble over the fixture: `Listening`; the recogniser's
+    `onStartListening` came about 0.4 s after the touch began and `onStopListening` at the
+    let-go; 10 ms later `onError(7)`, and the bubble said "Idle / Nothing heard." within a second.
+  - A 0.6 s touch (let go 0.2 s after listening began) ended the same way, with error 7 and
+    "Nothing heard.", not with another error.
 
 ### A real model (capture fix, emulator-5584, Android 16)
 
@@ -1393,8 +1451,8 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 117 tests and takes about 5.5 min: `ActingTest` 28, `AppShellTest` 22,
-`EmbeddedBrainTest` 4, `OverlayTest` 22, `SeeingTest` 26, `VoiceTest` 15. (Gradle's own last line says 119: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 118 tests and takes about 5.5 min: `ActingTest` 28, `AppShellTest` 22,
+`EmbeddedBrainTest` 4, `OverlayTest` 22, `SeeingTest` 26, `VoiceTest` 16. (Gradle's own last line says 120: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of

@@ -5,6 +5,7 @@ import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -99,12 +100,20 @@ class VoiceTest {
     }
 
     @After fun tearDown() {
-        runBlocking { s.shutdown() }
-        s.brainConfig = "{}"
-        s.hooks = ov
-        Device.onMain { ov.recogniser = AndroidRecogniser(s); ov.speaker = null; ov.micAllowed = realMic }
-        Device.clearAppData(ctx)
-        Device.home()
+        // A test that failed can leave the recogniser open, and the next test's listen() would then be
+        // refused for that alone (seen: a broken rule-11 check passed the locked test this way).
+        try {
+            Device.onMain { ov.stopNow() }
+            waitFor("listening closed", 5_000) { main { !ov.hearing }.takeIf { it } }
+        } finally {
+            runBlocking { ov.claimStop() }?.invoke() // the Stop above is not the next test's
+            runBlocking { s.shutdown() }
+            s.brainConfig = "{}"
+            s.hooks = ov
+            Device.onMain { ov.recogniser = AndroidRecogniser(s); ov.speaker = null; ov.micAllowed = realMic }
+            Device.clearAppData(ctx)
+            Device.home()
+        }
     }
 
     // ---- helpers --------------------------------------------------------------------------
@@ -189,6 +198,22 @@ class VoiceTest {
         assertEquals(1, e.opened.get())
         // The bubble says that holding talks.
         assertTrue(main { ov.bubble.info.contentDescription.toString() }.contains("hold to talk"))
+    }
+
+    /** The hold is never sooner than the user's own touch-and-hold delay (Android's accessibility settings): with 1.5 s set, a 1 s touch is still a click. */
+    @Test fun aHoldWaitsForTheUsersTouchAndHoldDelay() {
+        val e = ear(Ear(""))
+        val was = shell("settings get secure long_press_timeout").trim()
+        try {
+            shell("settings put secure long_press_timeout 1500")
+            waitFor("the delay in this process", 10_000) { (ViewConfiguration.getLongPressTimeout() == 1500).takeIf { it } }
+            hold(1_000)
+            waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+            assertEquals("a touch shorter than the user's delay listened", 0, e.opened.get())
+        } finally {
+            shell(if (was == "null" || was.isEmpty()) "settings delete secure long_press_timeout" else "settings put secure long_press_timeout $was")
+            waitFor("the delay put back", 10_000) { (ViewConfiguration.getLongPressTimeout() != 1500).takeIf { it } }
+        }
     }
 
     /** The long-click action listens too, until the end of speech (the fake's 1 s here). */

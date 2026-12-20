@@ -15,6 +15,7 @@ import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -53,7 +54,8 @@ class AndroidRecogniser(private val ctx: Context) : Recogniser {
             })
             r.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM))
-            val letGo = launch { enough.await(); r.stopListening() }
+            // Let go: the recogniser has RESULT_WAIT_MS to give its text; then nothing was heard.
+            val letGo = launch { enough.await(); r.stopListening(); delay(Tuning.RESULT_WAIT_MS); heard.complete("") }
             try {
                 withTimeoutOrNull(Tuning.LISTEN_MAX_MS) { heard.await() }
                     ?: run { r.stopListening(); withTimeoutOrNull(Tuning.RESULT_WAIT_MS) { heard.await() } ?: "" }
@@ -100,8 +102,8 @@ class AndroidSpeaker(ctx: Context) : Speaker {
     init {
         tts = TextToSpeech(ctx.applicationContext) { status ->
             val v = if (status == TextToSpeech.SUCCESS) offlineVoice(tts.voices, Locale.getDefault()) else null
-            if (v == null) { Log.i("Freefall", "no offline voice: replies are not spoken"); return@TextToSpeech }
-            tts.voice = v
+            // setVoice can fail, and the engine's own default voice may be a network one: then nothing is spoken (rule 3).
+            if (v == null || tts.setVoice(v) != TextToSpeech.SUCCESS) { Log.i("Freefall", "no offline voice: replies are not spoken"); return@TextToSpeech }
             ready = true
             early?.let(::speak); early = null
         }

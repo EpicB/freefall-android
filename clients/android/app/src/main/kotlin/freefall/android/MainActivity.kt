@@ -43,6 +43,7 @@ class MainActivity : Activity() {
         /** The bubble takes tasks over any other screen, not over this one (FreefallService.OWN_SCREEN). */
         internal const val SERVICE_ON = "Freefall's service is on. To give a task, go to the home screen or the app you want help with, then tap the Freefall bubble."
         private const val MIC_REQUEST = 1
+        internal const val MIC_REFUSED = "The microphone is not allowed, so holding the bubble does nothing. If the button below brings no question from Android, allow the microphone in Android's settings: Apps, Freefall, Permissions."
     }
 
     private lateinit var settings: Settings
@@ -232,14 +233,22 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A request for the microphone ended: after two refusals Android stops asking, and the button then does nothing. */
+    private var micAsked = false
+
     private fun showMic() {
         val allowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        micState?.text = if (allowed) "The microphone is allowed." else "The microphone is not allowed, so holding the bubble does nothing."
+        micState?.text = when {
+            allowed -> "The microphone is allowed."
+            micAsked -> MIC_REFUSED
+            else -> "The microphone is not allowed, so holding the bubble does nothing."
+        }
         askMic?.visibility = if (allowed) View.GONE else View.VISIBLE
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        micAsked = true
         showMic()
     }
 

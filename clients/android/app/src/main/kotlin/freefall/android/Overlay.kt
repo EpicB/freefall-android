@@ -410,7 +410,8 @@ class Overlay(
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     x0 = e.rawX; y0 = e.rawY; lx = s.lp.x; ly = s.lp.y; dragging = false; long = false
-                    main.postDelayed(hold, Tuning.HOLD_MS)
+                    // Never sooner than the user's own "touch and hold delay" (Android's accessibility settings).
+                    main.postDelayed(hold, maxOf(Tuning.HOLD_MS, ViewConfiguration.getLongPressTimeout().toLong()))
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - x0; val dy = e.rawY - y0
