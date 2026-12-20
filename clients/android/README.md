@@ -77,4 +77,51 @@ more try and says so in its summary. A failure on both tries is a real one.
 
 ## Device facts
 
-(Filled in by later phases.)
+### Embedded brain (phase 2)
+
+- **Setup.** Chaquopy 17.2.0, Python 3.12, build Python `../../.venv/bin/python`. A `syncBrain` task
+  copies `src/freefall` (without `__pycache__`) to `app/build/brain/`, which is the Python source
+  directory, so the editable install's `freefall.egg-info` is not packaged. pip installs only
+  websockets 15.0.1, httpx 0.29.0 with its dependencies at upstream's pins (anyio 4.16.0, certifi
+  2026.11.20, h11 0.16.0, httpcore 1.0.9, idna 3.20, typing-extensions 4.16.0), and Pillow 11.0.0
+  from Chaquopy's index (with its chaquopy-libjpeg 1.5.3 and chaquopy-freetype 2.9.1).
+- **No `extractPackages`.** Of the data files next to the brain's modules, `model_picks.json`
+  (`first_model.py`), `tested_models.json` (`catalog.py`) and `update_keys.json` (`update.py`) are
+  reached only from `cli.py`, which the app never imports.
+- **`android_brain.py`.** `start(owner_token, overrides_json="{}")` serves on `127.0.0.1`, a free
+  port, on its own event-loop thread, and returns the port; `stop()` closes the server. Start and
+  stop again work in the same process (the interpreter itself cannot restart).
+  `https_status(url)` makes one GET through the providers' own httpx client.
+- **Keyless HTTPS.** `GET https://openrouter.ai/api/v1/auth/key` without a key from the emulator:
+  status 401. Name lookup, TLS and certifi's bundle work.
+- **Pillow 11.** The brain's Python suite with Pillow 11.0.0 in place of 13.0.0: 5221 passed,
+  49 skipped, the same as with 13.
+- **APK sizes** (20 Dec 2026): debug 56,822,822 bytes, release 54,486,523 bytes (both ABIs).
+
+### Native library page alignment (*verify*, phase 2)
+
+`readelf -lW`, `LOAD` segments, release APK: 152 libraries.
+
+| Where | Libraries | Alignment |
+|---|---|---|
+| `lib/arm64-v8a`, `lib/x86_64` | 9 each (libpython, libchaquopy_java, ssl, crypto, sqlite) | 16 KB |
+| `assets/chaquopy/bootstrap-native/<abi>` | 12 each | 16 KB |
+| `stdlib-<abi>.imy` | 48 each | 16 KB |
+| `requirements-arm64-v8a.imy` | Pillow's 5 modules 16 KB; `libjpeg_chaquopy.so` 64 KB; **`libfreetype.so` 4 KB** | mixed |
+| `requirements-x86_64.imy` | Pillow's 5 modules 16 KB; **`libfreetype.so`, `libjpeg_chaquopy.so` 4 KB** | mixed |
+
+`lib/` passes `zipalign -c -P 16`. The one 4 KB library on arm64 is `libfreetype.so`, needed only by
+`PIL._imagingft` (`ImageFont`), which the brain does not use (`ImageDraw` loads it lazily). On a
+16 KB-page phone, text rendering through Pillow would fail to load; nothing on the brain's path does.
+Wheels were not rebuilt.
+
+### Commands
+
+```bash
+export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROID_SERIAL=emulator-5584
+./gradlew :app:connectedDebugAndroidTest
+./gradlew :app:connectedAndroidTest -PtestBuildType=release   # the build that ships
+```
+
+The connected tasks uninstall the app afterwards. `EmbeddedBrainTest` takes about 1 s on the
+emulator once installed; the first build downloads the wheels (about a minute).

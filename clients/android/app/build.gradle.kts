@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.chaquo.python")
 }
 
 android {
@@ -14,6 +15,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildTypes {
         release {
@@ -30,7 +33,37 @@ android {
 }
 kotlin { jvmToolchain(21); compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
+// The brain's package, copied without __pycache__ and the editable install's egg-info,
+// which a source directory pointed at ../../src would package too.
+val syncBrain = tasks.register<Sync>("syncBrain") {
+    from(rootDir.resolve("../../src/freefall")) { exclude("**/__pycache__/**", "**/*.pyc") }
+    into(layout.buildDirectory.dir("brain/freefall"))
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        buildPython(rootDir.resolve("../../.venv/bin/python").path)
+        pip {
+            // Only what the server path imports (websockets, httpx, PIL); upstream's pins.
+            install("websockets==15.0.1")
+            install("httpx==0.29.0")
+            // httpx's dependencies, at upstream's pins too (pip would otherwise take the newest).
+            install("anyio==4.16.0"); install("certifi==2026.11.20"); install("h11==0.16.0")
+            install("httpcore==1.0.9"); install("idna==3.20"); install("typing-extensions==4.16.0")
+            install("pillow==11.0.0")   // newest Android build on Chaquopy's index; upstream pins 13.0.0
+        }
+    }
+    sourceSets { getByName("main") { srcDir(layout.buildDirectory.dir("brain")) } }
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources") }
+    .configureEach { dependsOn(syncBrain) }
+
 dependencies {
     implementation(project(":core"))
     implementation("com.google.android.material:material:1.13.0")
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.ext:junit:1.3.0")
+    androidTestImplementation("com.squareup.okhttp3:okhttp:5.3.2")
 }
