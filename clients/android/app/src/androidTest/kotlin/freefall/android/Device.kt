@@ -27,6 +27,8 @@ object Device {
     const val COVER = "freefall.fixture.cover"
     const val FIXTURE_COLOR = 0xFF2E6FD8.toInt()   // FixtureActivity's colours and cover window
     const val COVER_COLOR = 0xFFE0209A.toInt()
+    const val PASSWORD_COLOR = 0xFFFFE000.toInt() // the password field's, with `yellow_password` or `moving_password`
+    const val REVEALED = "hunter2"                 // the text the `revealed_password` field shows
     val COVER_RECT = Rect(540, 1300, 540 + 480, 1300 + 700)
     private const val SERVICE = "freefall.android/freefall.android.FreefallService"
 

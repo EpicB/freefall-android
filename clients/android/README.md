@@ -64,38 +64,156 @@ Notes for later phases:
   whatever its overrides say (`tests/test_android_brain.py` checks it). The phone turns speech into
   text itself and sends no audio, so `session.created` names no speech service and the consent
   lists none. Keep it that way when phase 7 adds the settings.
-- Rule tests so far are named `rule1_`, `rule2_`, `rule3_`, `rule6_`, `rule7_` and `rule8_` in
-  `SessionTest` and `RealBrainTest`. Rules 4, 5, 9, 10 and 11 get theirs in the device phases (phase 4: `rule3_`, `rule4_`, `rule5_`, `rule10_` in `SeeingTest`).
+- Before an element action (`press #3`, `type #2 "..."`) the session reads the tree again. A tree
+  that cannot be read then is answered with `stale_target`, the same as an element that moved: the
+  brain looks again and does not end the task.
+- Rule tests are named `rule1_`, `rule2_`, `rule3_`, `rule6_`, `rule7_` and `rule8_` in
+  `SessionTest` and `RealBrainTest`, and `rule3_`, `rule4_`, `rule5_` and `rule10_` in `SeeingTest`
+  (phase 4). Rules 9 and 11 get theirs in later phases.
 
 ## Seeing (phase 4)
 
-- `FreefallService.kt`: the accessibility service. It does nothing by itself; `screenshots` counts every screenshot it asks for.
-- `Seeing.kt`: `visibleScope` (what the model may see and, in phase 5, touch), `frontTarget`,
-  `readTree`, and `Screen(service, target)`, which implements `Capture` and `Accessibility`
-  (`target` null is Whole phone scope).
+- `FreefallService.kt`: the accessibility service. It takes no screenshot by itself. `runCaptures`
+  calls a capture at the right moments, `ownRects` holds the places of this app's widgets, and
+  `screenshots` counts every screenshot asked for.
+- `Seeing.kt`:
+  - `visibleScope(windows, display, own, target, extra)` decides what the model may see and, from
+    phase 5, touch. It works on a window list alone, so tests call it without a device.
+  - `readWindows()` gives the window list, top first, read with an empty accessibility cache.
+  - `frontTarget()` gives the app in front, for This app scope.
+  - `readTree(root, target, passwords)` reads one window's tree and collects its password fields.
+  - `place(...)` says where a window's picture goes in a frame, or that it cannot be placed.
+  - `Screen(service, target)` implements `Capture` and `Accessibility`; `target` null is Whole
+    phone scope. Its other two parameters, `walk` and `shootWindow`, exist for tests (a tree that
+    cannot be read, a screenshot that is never answered). A trailing lambda is `shootWindow`.
 - `Tuning.kt`: every size and timing.
 - `:fixture` has a `cover` build type (`freefall.fixture.cover`, label "Cover"): the same activity
-  as a floating 480x700 window, another package and uid, for covering the fixture. Extras: `secure`
-  (FLAG_SECURE) and `hidden_password` (a password field marked not important for accessibility).
-  The connected test tasks install both fixture builds first.
+  as a floating 480x700 window, another package and uid, for covering the fixture. The connected
+  test tasks install both builds first. Boolean extras (`--ez <name> true`) change the activity:
+  `secure` (FLAG_SECURE), `no_password`, `hidden_password` (a second password field, marked not
+  important for accessibility), `revealed_password` (one that shows its text, `hunter2`),
+  `yellow_password` (paints the password field, so a test can count its pixels),
+  `moving_password` (the field slides 900 px down), `pan` (keyboard up, content slid up for it)
+  and, for the cover, `moving_window` (the window slides up). Movement is computed from
+  `SystemClock.uptimeMillis() % 1200`, 600 ms of sliding and 600 ms at rest, not by an animator:
+  the tests run with animations off, and a test can aim at one moment of the movement.
 
-Notes for phases 5 and 6:
+### How a frame is made
+
+`Screen.grab()` does the same in both scopes:
+
+1. It reads the window list and works out the visible scope. An empty scope gives no frame.
+2. It reads the tree of every window it will draw, to learn where the window is and where its
+   password fields are.
+3. It waits `Tuning.SETTLE_MS` (100 ms), so that each app has drawn what its tree already reports.
+4. It asks each window for a picture of itself (`takeScreenshotOfWindow`), lowest window first,
+   and draws it onto a black bitmap, cut to the scope. A window whose picture is refused or cannot
+   be placed is painted black.
+5. It reads the window list and the trees again. If a window or a password field has moved, come
+   or gone, there is no frame.
+6. It paints every password field black, scales the bitmap and encodes it.
+
+No picture of the whole display is ever taken. The window list and the positions of nodes can be
+half a second old while a window opens, closes or moves, and a picture of the display is not: in
+one, a password field can be far from its mask (that happened; see "Device facts"). A window's
+picture is placed with the same late position as its masks, so the two stay together.
+
+A frame leaves out, on purpose:
+
+- every window of this app, and the rectangles in `service.ownRects` (rule 5);
+- password fields (rule 4): a field marked `isPassword`, or one with a password input type, so a
+  field stays masked when a "show password" switch makes its text readable;
+- every keyboard, while a drawn window has a password field, because the pop-up of each pressed
+  key would spell the password out. The part of the keyboard that takes touches is black;
+- a window whose screenshot is refused (`FLAG_SECURE`), and one whose picture cannot be placed
+  (it is shown at another size than its own, as in the middle of an animation);
+- in This app scope, everything but the target app's windows, and the parts of those that another
+  window covers (rule 10);
+- in Whole phone scope, everything that is not a listed window: the wallpaper, the dimming behind
+  a dialog, toasts, the gesture handle, other apps' overlays that take no touches. The home screen
+  is icons on black.
+
+### Notes for phases 5 to 7
+
 - Reach the service as `FreefallService.connected.value` (null until the system has connected it).
 - `service.runCaptures { session.captureOnce() }` from one coroutine while a task runs; cancel it
   when the task ends. It calls at once, after events (debounced), and at least once a second, never
-  two starts closer than 400 ms. A second concurrent caller gets `IllegalStateException`. Nothing
-  else takes screenshots.
-- Own widgets (bubble, pill, Stop): set `service.ownRects` (screen pixels) as they appear and move,
-  before their windows show; windows of this app's package are cut out anyway.
-- `Screen.grab()` null means: no frame this time. The scope is empty (no target window on screen,
-  the case to tell the user to open the app), the window list or a tree could not be read, the
-  screen changed while it was read, a screenshot timed out, or the platform still said "too soon".
-  A target window whose screenshot is refused for another reason (secure) stays black, and the frame
-  says so in `windows`.
-- `grab()` and `tree()` are called from the session's dispatcher only, never at the same time.
-  `tree()` walks the windows the last frame drew. `act()` throws `DeviceError` until phase 5.
-- The target: call `service.frontTarget()` when the task is given (the overlay is this app's and
-  is skipped) and keep it for the task.
+  two starts closer than 400 ms. A second concurrent caller gets `IllegalStateException`, and an
+  exception from the capture ends the loop. Nothing else takes screenshots.
+- `Screen.grab()` null means "no frame this time" and is normal now and then: the loop calls
+  again. The causes: the scope is empty (in This app scope no window of the target is on screen,
+  the case to tell the user to open the app); the window list, or the tree of a window to draw,
+  could not be read; something moved, came or went while the frame was made; a screenshot was not
+  answered twice, or was "too soon" twice. In a device test take frames with
+  `Device.grabFrame(screen)`, which tries until one comes.
+- A window left black adds no elements to the table: `tree()` walks only the windows that the last
+  frame drew. In This app scope the frame's `windows` counts the drawn ones.
+- `grab()` must keep returning pixels newer than the moment it was called. `:core` stamps
+  `captured` before it calls, and the brain uses the stamp to tell whether a frame shows the
+  result of an input.
+- What a frame costs is under "Device facts". The wait in step 3 is a safety measure: do not
+  shorten or skip it to make frames come faster. Screenshots of one window are spaced 350 ms
+  apart, so a test that times a grab first lets that run out
+  (`Thread.sleep(Tuning.SCREENSHOT_SPACING_MS + 100)`).
+- Threads. An accessibility read blocks its thread until the app that owns the window answers,
+  for up to 5 s if that app hangs. Run the session, and with it `grab()` and `tree()`, off the
+  main thread and one call at a time (`Dispatchers.Default.limitedParallelism(1)` gives both), and
+  touch views with `withContext(Dispatchers.Main)`. Keep the main thread free while a task runs,
+  and never make it wait for the session: a read of one of this app's own windows from another
+  thread is answered by the main thread. While that is blocked the read waits 5 s, and the window
+  then counts as another app's, which in Whole phone scope means no frame.
+- Nodes. Take nodes only from `readWindows()` and `readTree`, or with
+  `getChild(i, AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE)`; `refresh()` is safe too.
+  Never use `rootInActiveWindow`, `findFocus`, plain `getChild` or `getParent`: they answer from a
+  cache that lags the screen.
+- The touch guard of phase 5 takes its region from `visibleScope(...)` with a window list read at
+  that moment (`service.readWindows()`), not from the last frame. In Whole phone scope the region
+  includes what frames show black for privacy (a keyboard beside a password field, a secure
+  window): the model may touch there, it only cannot see there. `ownRects` is exact, because this
+  app sets it; the rest of the window list can be half a second old while windows move, so a
+  decision about other apps' windows is only as fresh as that.
+- The target: call `service.frontTarget()` when the task is given (this app's own windows are
+  skipped) and keep it for the task. Its label is the package name when the app is not a launcher
+  app: the manifest's `<queries>` lets this app see launcher apps only.
+- Phase 5 fills in `Screen.act()`, which throws `DeviceError` now, and adds rule 11: nothing is
+  captured and nothing acts while the screen is off or the phone is locked.
+- Phase 6. Set `service.ownRects` (screen pixels) before a widget's window shows and whenever it
+  moves. Take the rectangle from the view (`getLocationOnScreen`): an overlay asked for at y lands
+  136 px lower on this emulator, below the status bar. Give every own window
+  `FLAG_NOT_TOUCH_MODAL`: the scope cuts an own window by its bounds and by where it takes touches,
+  and a touch-modal window takes them everywhere (*not checked*), so no frame would come while it
+  is up. The ink layer takes no touches, so it is not in the window list and is in no frame of
+  either scope: PLAN.md's known limit about marks in Whole phone frames no longer applies.
+- Phase 7. While one of this app's own screens is up, its window is black in frames but the
+  keyboard is not, and a keyboard shows each key as it is pressed. So, with the API key field:
+  leave keyboards out of frames while an application window of this app is on screen (one more
+  condition where `Screen.grab()` sets `secrets`), make the key field a password field, and add a
+  test that types into it during a Whole phone capture.
+
+### Where phase 4 differs from PLAN.md
+
+Each difference is stricter than the plan, for rule 4, 5 or 10.
+
+- Whole phone frames are put together from window pictures, as This app frames are. The plan asked
+  for one display screenshot; "How a frame is made" says why not, and what such frames leave out.
+- Password fields are also found by their input type, and keyboards are left out while one is on
+  screen.
+- The service also sets `flagIncludeNotImportantViews`: a password field that an app marks "not
+  important for accessibility" is found only with it. Such nodes get no role, so the element
+  table lists what TalkBack would.
+- Every window of this app's package is outside the scope, not only the bubble, the pill and Stop.
+- No frame is made while a window or a password field moves.
+- A window shown at another size than its own stays black.
+
+### Do the tests notice a break?
+
+`Seeing.kt` was broken on purpose in 32 ways, one at a time (a mask not painted, the second read
+removed, the display screenshot put back, the cache not cleared, and so on), and the tests meant
+to notice each break were run. 31 breaks made a test fail. The one that did not is the package
+check in `Screen.tree()`: `tree()` walks only windows that the frame drew, which are the target's
+already, so that check is a second lock on the same door. Four breaks of `FreefallService.kt` (a
+screenshot on every event, no gap between captures, two callers at once, no heartbeat) were
+noticed the same way.
 
 ## Test emulator
 
@@ -212,36 +330,107 @@ start on an emulator image with 16 KB pages; phones are arm64. Wheels were not r
 
 ### Seeing (phase 4, emulator-5584, Android 16)
 
-- **Window list.** With the fixture in front: the status bar (`com.android.systemui`, type 3,
-  0,0-1080,136) and the fixture. No navigation bar window is listed (gesture navigation: its handle
-  is drawn but not listed). Every root was readable. A touch-modal dialog of another app removes
-  the window below it from the list: the cover is not touch-modal for that reason.
-- **Screenshot rate limit** (*measured*, not one per service): per display and per window. Two
-  display shots fail with `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT` (3) at 0, 200 and 300 ms
-  apart and succeed at 340 and 400 ms. The same window twice at once fails; two different windows,
-  or a window and the display, at once both succeed. A two-window frame costs no extra wait.
-  `Screen` spaces calls per display and per window by 350 ms and tries "too soon" once more.
-- **Screenshot cost.** Display 15-94 ms, a full-screen window 16-23 ms, the status bar 2-3 ms.
-- **grab()**: about 30 ms in either scope (fixture). JPEG at 576x1280, quality 70: fixture 11.3 KB
-  (This app) and 12.3 KB (Whole phone); Settings 49.2 KB and 49.6 KB.
-- **Tree walk.** Fixture 8 nodes, under 1 ms; Settings 143 nodes, 1-2 ms (14-17 ms the first time).
-  Without `flagIncludeNotImportantViews` 5 and 73 nodes, about as fast. The flag stays on: a
-  password field marked not important for accessibility is found only with it. Not-important nodes
-  get no role, so the table lists what TalkBack would.
-- **Floating windows.** `takeScreenshotOfWindow` of a dialog includes its surface insets (shadow):
-  648x868 for a 480x700 window, the same on each side. The picture is placed by that margin; any
-  other size mismatch leaves the window black.
-- **FLAG_SECURE** (*verify*): `takeScreenshotOfWindow` fails with `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW`
-  (6). The display screenshot is black where the secure window is; the status bar and gesture
-  handle are drawn on top of it as usual. No secure pixels showed either way.
-- **Overlay** (*verify*): `takeScreenshotOfWindow` works on another app's window, and its picture
-  does not contain this app's `TYPE_ACCESSIBILITY_OVERLAY` window. The display screenshot does
-  contain the overlay. The overlay is listed (type 4, this app's package). A window placed at y lands
-  136 px lower (below the status bar); tests use the listed bounds.
-- **Known limits.** Windows that take no touches (toasts, other apps' overlays) are not listed: in
-  Whole phone scope their pixels are in the display shot; in This app scope they are not drawn.
-  A password field the app does not mark `isPassword` is not masked. `dialog` is not detected
-  (always absent). A target window that moves between the two window reads gives no frame that time.
+Measured on the emulator, except what is marked *source* (read in the Android 16 platform source)
+or *not checked* (remembered or reasoned, not tested here). No real phone was used.
+
+**The window list** (`getWindows()`)
+
+- Listed: application windows, the status bar (`com.android.systemui`, type 3, 0,0-1080,136), the
+  keyboard (type 2) and overlays that take touches. With the notification shade open, the shade
+  is the only window listed.
+- Not listed: windows that take no touches (toasts, the gesture handle, this app's own overlay
+  with `FLAG_NOT_TOUCHABLE`). Under gesture navigation there is no navigation bar window. A
+  touch-modal window of another app removes the windows below it from the list, which is why the
+  cover fixture is not touch-modal.
+- The list is late while things move. While the cover slid 900 px in 600 ms, its listed bounds and
+  the positions of its nodes stayed where the slide began, about half a second behind the
+  display. A display screenshot is not late: with one, the old code showed a password in 1 of 14
+  trials of opening an app and going home with animations on, and a deliberate break that put the
+  display screenshot back showed 2,811 password pixels in one frame of the sliding cover. With
+  window pictures, 24 such trials showed none, and neither did the sliding cover in either scope.
+- A window's listed bounds are where it takes touches, not where it is. The keyboard is listed as
+  0,1517-1080,2400; its picture is 1080x2264 and belongs at y=136. A window's own corner on screen
+  is its root node's `boundsInScreen` moved back by the root's `boundsInWindow` corner.
+- A window that slides its content up for the keyboard (`adjustPan`) reports its root 658 px
+  higher, in screen and in window coordinates, and its surface stays where it was.
+
+**Window pictures** (`takeScreenshotOfWindow`)
+
+- A picture holds that window's own pixels and nothing else, with transparency: the status bar and
+  the launcher are mostly transparent. It works on another app's window and never contains this
+  app's overlay (*verify* item of the plan).
+- `FLAG_SECURE` (*verify*): refused with `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW` (6), also for a
+  secure floating window over another app. The frame is black over it, and the app below shows
+  around it. No secure pixels showed.
+- A floating window's picture includes its shadow margin: 648x868 for a 480x700 window, 84 px on
+  every side.
+- A window in the middle of an open or close animation is reported at another size than its own
+  (824x1828 for a 1080x2400 window) while its picture is full size. Such a picture is not placed.
+- Rate limit (333 ms in the platform, *source*), per display and per window, not per service. Two
+  display screenshots failed with `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT` (3) at 0, 200 and
+  300 ms apart and succeeded at 340 and 400 ms. One window asked twice at the same moment fails
+  the second time; two different windows at the same moment both succeed. `Screen` spaces the
+  screenshots of one window by 350 ms.
+- The answer is sometimes lost. Logcat then shows `E ScreenCapture: ScreenCaptureListenerWrapper
+  consumer not alive.`, and the callback gets nothing until the platform's own 5 s timeout
+  reports an internal error (1). In one run it happened in 3 of 12 grabs. Likely cause (*source*
+  for the Java side, the native side *not checked*): nothing in this process holds the platform's
+  listener while the answer is on its way, so a garbage collection in between drops it. `Screen`
+  waits 500 ms, then asks again; the second request was answered every time.
+- The picture is made by the UI thread of the app that owns the window (*source*) and reaches this
+  app on a background thread: frames still came while this app's main thread was blocked.
+
+**Trees**
+
+- The service keeps the nodes it has handed out and repairs them from events, and events about
+  changed content come 100 ms and more after the change (*source*). A tree read from that cache
+  put the mask where the password field had been: about 7,700 password pixels in a frame when
+  `clearCache()` was taken out. So `readWindows()` empties the cache, a window's root is always
+  fetched fresh (*source*), and children are fetched with `FLAG_PREFETCH_UNINTERRUPTIBLE`; without
+  that flag a batch of descendants arrives later and can be stale by then.
+- A node's bounds follow its view at once (`translationY` moves them). The pixels are what the app
+  drew last, a display frame or more behind. That is what the wait in step 3 of "How a frame is
+  made" is for. With the wait removed, the two movement tests showed no password pixel in three
+  runs on this emulator, so the wait is tested directly, not by its effect
+  (`rule4_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`).
+- A field that shows its password (`transformationMethod = null`) has `isPassword` false and
+  keeps its password input type. Both are checked.
+- A read of one of this app's own windows from a thread that is not the main thread is passed to
+  the main thread, and the caller waits up to 5 s (*source*).
+- Sizes: the fixture has 8 nodes, the first Settings screen 143 (5 and 73 without
+  `flagIncludeNotImportantViews`).
+
+**What a frame costs**
+
+- 130-139 ms on the fixture and 156-160 ms on Settings, in either scope: 100 ms of waiting, one
+  picture per window (16-23 ms for a full-screen window, 2-3 ms for the status bar) and two tree
+  reads. 406-664 ms in the three grabs that lost a screenshot answer.
+- JPEG at 576x1280, quality 70: fixture 11.3 KB (This app) and 11.8 KB (Whole phone); Settings
+  49.2 KB and 49.3 KB.
+
+**This app's own overlay** (*verify*)
+
+- A `TYPE_ACCESSIBILITY_OVERLAY` window that takes touches is listed (type 4, this app's package).
+  Asked for at y, it lands 136 px lower, below the status bar; tests use the listed bounds.
+- One with `FLAG_NOT_TOUCHABLE` is on the display and not in the list. It is in no frame.
+
+**Known limits**
+
+- Whole phone frames show listed windows only (see "How a frame is made"). A toast is not seen;
+  with the notification shade open only the shade is.
+- A password field is known by `isPassword` or by its input type. Not caught: a field with the
+  "visible password" input type, which apps also give to ordinary fields; and a field without an
+  input type (Compose, a web page) once the app shows its text. *Not checked*: web pages, whose
+  tree may lag their pixels by more than the wait; and the old view `Animation`s, which move
+  pixels without moving the node.
+- An app that takes longer than the wait (100 ms) to draw its next screen can show, for one frame,
+  a field that its tree no longer has.
+- One window whose tree cannot be read stops every frame, in Whole phone scope too.
+- Frames stop while a window or a password field moves, and a window shown at another size than
+  its own (an animation, magnification) is black.
+- The element table lists the target's elements also where another app's window covers them; the
+  frame is black there. Upstream's clients do the same.
+- `dialog` is never set in the element table.
 
 ### Commands
 
@@ -253,7 +442,11 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-`SeeingTest` (14 tests, about 30 s) turns the service on in its setup through the instrumentation
-shell and puts both settings back afterwards. Its `measure` test logs the grab timings with the
-tag `FFTEST`. The connected tasks uninstall the app afterwards. `EmbeddedBrainTest` takes about 1 s on the
+`SeeingTest` (24 tests, about 2 minutes) turns the service on in its setup through the
+instrumentation shell and puts both settings back afterwards. Its `measure` test logs what a grab
+costs on the fixture and on Settings with the tag `FFTEST`; each test's logcat is kept in
+`app/build/outputs/androidTest-results/connected/<build type>/emulator-5584 - 16/`, where this
+app's own warnings (a window left black, a refused screenshot) have the tag `Freefall`. One class
+or one test: `-Pandroid.testInstrumentationRunnerArguments.class=freefall.android.SeeingTest#measure`.
+The connected tasks uninstall the app afterwards. `EmbeddedBrainTest` takes about 1 s on the
 emulator once installed; the first build downloads the wheels (about a minute).

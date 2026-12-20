@@ -108,7 +108,9 @@ class FakeCapture(var frame: Frame? = Frame(byteArrayOf(1, 2, 3), 1080, 2400, li
 class FakeAx(var nodes: List<AxNode> = emptyList()) : Accessibility {
     val acts = mutableListOf<Pair<AxAction, String?>>()
     var reads = 0
-    override suspend fun tree(): List<AxNode> { reads++; return nodes }
+    /** The screen cannot be read. */
+    var gone = false
+    override suspend fun tree(): List<AxNode> { reads++; if (gone) error("tree gone"); return nodes }
     override suspend fun act(node: AxNode, action: AxAction, text: String?): String {
         acts += action to text
         return "ax-${action.name.lowercase()}"

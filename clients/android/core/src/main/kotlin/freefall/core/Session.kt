@@ -415,7 +415,15 @@ class Session(
         if (n != r.n) fail("bad_command: element id differs from the table reference")
         val listed = tables.firstOrNull { it.id == r.table }?.listed?.firstOrNull { it.element.n == n } ?: fail("stale_target")
         val m = frames.lastOrNull()?.second ?: fail("no_frame_mapping")
-        val current = elementTable(ax.tree(), m).first.firstOrNull { sameElement(it.element, listed.element) } ?: fail("stale_target")
+        // A screen that cannot be read again is like one that changed: the brain then looks again and does not end the task.
+        val tree = try {
+            ax.tree()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            fail("stale_target")
+        }
+        val current = elementTable(tree, m).first.firstOrNull { sameElement(it.element, listed.element) } ?: fail("stale_target")
         val (action, text) = when (line) {
             is Line.PressElement -> AxAction.Press to null
             is Line.FocusElement -> AxAction.Focus to null

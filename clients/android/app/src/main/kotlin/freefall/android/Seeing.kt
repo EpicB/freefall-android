@@ -5,9 +5,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Region
-import android.view.Display
+import android.text.InputType
+import android.util.Log
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -18,6 +20,7 @@ import freefall.core.Capture
 import freefall.core.DeviceError
 import freefall.core.Frame
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
@@ -30,6 +33,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * Every window of this app's own package is outside the scope, activities and overlays alike:
  * black in frames, never walked, never the target. The model sees and operates other apps only.
+ *
+ * A frame is put together from one picture per window, in both scopes, and never from a picture of
+ * the display. Where a window is, and where its password fields are, comes from its tree, and the
+ * system places both with a copy of the window positions that it renews only when the screen has
+ * been still for a moment: up to half a second late while a window opens, closes or moves
+ * (measured: README, "Device facts"). A picture of the display is not late, so in one a password
+ * field can be far from its mask. A window's picture is laid down with the same late position as
+ * its masks, so the two cannot come apart.
  */
 
 /** The app in front when the task is given, This app scope. Compared by package, sent by label. */
@@ -47,15 +58,16 @@ class Win(
     val root: AccessibilityNodeInfo? = null,
 )
 
-/** The visible scope, and in This app scope the target windows to draw, lowest first, each with its clip. */
+/** The visible scope, and the windows to draw into a frame, lowest first, each with its clip. */
 class Scope(val region: Region, val draws: List<Pair<Win, Region>>)
 
 /**
  * The one function that decides what the model may see (frames) and touch (Phase 5's guard).
  *
  * Whole phone (`target` null): the display minus every window of this app (`own`) and the `extra`
- * rectangles. This app: the parts of the target's windows that no window above covers (another
- * app's by its touchable region, this app's by its bounds and touchable region), minus `extra`.
+ * rectangles; every other window is drawn, one over the other, each cut to that. This app: the parts
+ * of the target's windows that no window above covers (another app's by its touchable region, this
+ * app's by its bounds and touchable region), minus `extra`; only the target's windows are drawn.
  * A window whose package is unknown is another app's. `windows` are in any order.
  */
 fun visibleScope(windows: List<Win>, display: Rect, own: String, target: String?, extra: List<Rect>): Scope {
@@ -65,7 +77,7 @@ fun visibleScope(windows: List<Win>, display: Rect, own: String, target: String?
         val r = Region(display)
         windows.filter { it.pkg == own }.forEach { r.op(ownArea(it), Region.Op.DIFFERENCE) }
         r.op(cut, Region.Op.DIFFERENCE)
-        return Scope(r, emptyList())
+        return Scope(r, windows.filter { it.pkg != own }.sortedBy { it.layer }.map { it to r })
     }
     val covered = Region(cut)
     val draws = mutableListOf<Pair<Win, Region>>()
@@ -83,8 +95,15 @@ fun visibleScope(windows: List<Win>, display: Rect, own: String, target: String?
     return Scope(region, draws.reversed())
 }
 
-/** The screen's windows, top first; null when the list cannot be read. */
+/**
+ * The screen's windows, top first; null when the list cannot be read.
+ *
+ * Every read starts with an empty node cache. The platform keeps the nodes it has handed out and
+ * repairs them from events that come 100 ms and more after the screen changed (README, "Device
+ * facts"): a tree walked from that cache can show a password field where it no longer is.
+ */
 fun AccessibilityService.readWindows(): List<Win>? {
+    clearCache()
     val ws = try { windows } catch (_: RuntimeException) { return null }
     if (ws.isEmpty()) return null
     return ws.map { w -> win(w) }.sortedByDescending { it.layer }
@@ -129,6 +148,11 @@ class TreeUnreadable(why: String) : Exception(why)
  * One window's tree as [AxNode]s, rects in screen pixels. `passwords` gets the bounds of every
  * password field. Not-important views are walked (a hidden password field is still found) but
  * get no role, so the table lists what TalkBack would list. A password field's text is never read.
+ *
+ * `root` comes from [readWindows], so the cache is empty when the walk starts. A child that is not
+ * in it is fetched with its batch in the same call ([FETCH]): nothing older than this walk gets in.
+ * ponytail: an event handled at the same moment can still put one node back that is a few
+ * milliseconds old. If that ever shows, refresh() every password node after the walk.
  */
 @Suppress("DEPRECATION") // isChecked: getChecked() is API 36, minSdk is 34
 fun readTree(root: AccessibilityNodeInfo, target: String?, passwords: MutableList<Rect>): AxNode {
@@ -138,12 +162,12 @@ fun readTree(root: AccessibilityNodeInfo, target: String?, passwords: MutableLis
         val b = Rect().also(n::getBoundsInScreen)
         val rect = listOf(b.left, b.top, b.width(), b.height())
         val ofTarget = target != null && n.packageName?.toString() == target
-        if (n.isPassword) {
+        if (secret(n)) {
             passwords += b
             return AxNode(role = "field", secure = true, ofTarget = ofTarget, rect = rect, handle = n)
         }
         val kids = (0 until n.childCount).map { i ->
-            node(n.getChild(i) ?: throw TreeUnreadable("a node went away while it was read"))
+            node(n.getChild(i, FETCH) ?: throw TreeUnreadable("a node went away while it was read"))
         }
         val role = if (n.isImportantForAccessibility) role(n) else ""
         val field = role == "field" || role == "combobox"
@@ -170,6 +194,43 @@ fun readTree(root: AccessibilityNodeInfo, target: String?, passwords: MutableLis
 }
 
 private fun String.cut() = if (length > Tuning.TEXT_LIMIT) take(Tuning.TEXT_LIMIT) else this
+
+/**
+ * Where a window's picture goes on the frame: the screen position of the picture's top-left corner,
+ * or null when it cannot be placed, and the window then stays black. `onScreen` and `inWindow` are
+ * the window's root node in screen and in window coordinates; the picture is `w` x `h`.
+ */
+internal fun place(onScreen: Rect, inWindow: Rect, w: Int, h: Int): Point? {
+    // A window shown at another size than its own (zoomed, or in the middle of an animation): its
+    // picture is not scaled, so its masks would not be where its fields are.
+    if (onScreen.width() != inWindow.width() || onScreen.height() != inWindow.height()) return null
+    // A picture is as large as its window, or larger by the surface insets of a floating window (its
+    // shadow), the same on every side: 648x868 for a 480x700 dialog, measured.
+    val inset = w - onScreen.width()
+    if (inset < 0 || inset % 2 != 0 || inset != h - onScreen.height()) return null
+    // The window's own corner, not the root's bounds as they are: a window that slides its content up
+    // for the keyboard reports them moved by the slide, and its surface stays where it was.
+    return Point(onScreen.left - inWindow.left - inset / 2, onScreen.top - inWindow.top - inset / 2)
+}
+
+/** With UNINTERRUPTIBLE the app answers with the node and its batch at once; without it the batch comes later, and can be stale by then. */
+private const val FETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID or AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE
+
+/**
+ * A password field: marked as one, or typed as one. A "show password" switch takes the mark away
+ * (isPassword turns false and the text becomes readable) and leaves the input type.
+ * ponytail: not the "visible password" type, which apps also give to ordinary fields to switch
+ * suggestions off; and a field without an input type (Compose, web pages) is known by its mark only.
+ */
+private fun secret(n: AccessibilityNodeInfo): Boolean {
+    if (n.isPassword) return true
+    val variation = n.inputType and InputType.TYPE_MASK_VARIATION
+    return when (n.inputType and InputType.TYPE_MASK_CLASS) {
+        InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+        InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        else -> false
+    }
+}
 
 /** A role from the node's class and properties (elements.py's set); "" is not listed. */
 private fun role(n: AccessibilityNodeInfo): String {
@@ -198,10 +259,12 @@ class Screen(
     val target: Target?,
     /** How one tree is read; tests hand in one that fails, to see that no frame comes (rule 4). */
     private val walk: (AccessibilityNodeInfo, String?, MutableList<Rect>) -> AxNode = ::readTree,
+    /** How one window's screenshot is asked for; tests hand in one that never answers. */
+    private val shootWindow: (Int, Executor, AccessibilityService.TakeScreenshotCallback) -> Unit = service::takeScreenshotOfWindow,
 ) : Capture, Accessibility {
     private val own = service.packageName
 
-    /** Window ids drawn into the latest frame (This app): [tree] walks only these. */
+    /** Window ids drawn into the latest frame: [tree] walks only these. */
     @Volatile private var drawn: List<Int> = emptyList()
 
     /** The last refusal code from the platform, for logs and tests. */
@@ -214,46 +277,56 @@ class Screen(
         val before = service.readWindows() ?: return null
         val scope = visibleScope(before, display, own, target?.pkg, service.ownRects)
         if (scope.region.isEmpty) return null
+        val wins = scope.draws.map { it.first }
+        val seen = layout(wins) ?: return null
+        // A keyboard shows each key as it is pressed, which spells a password out: while a password field
+        // is on screen, keyboards are left out of the frame.
+        val secrets = seen.any { it.size > 2 }
+        // A screen follows its tree by a few display frames. Without this wait a picture could still show
+        // a password field where the tree no longer has it.
+        // ponytail: an app that takes longer than this to draw its next screen can show the old one. If
+        // that ever shows, keep each mask for a second after its field was last seen.
+        delay(Tuning.SETTLE_MS)
         val out = Bitmap.createBitmap(display.width(), display.height(), Bitmap.Config.ARGB_8888)
         out.eraseColor(Color.BLACK)
         val canvas = Canvas(out)
-        val masks = mutableListOf<Rect>()
-        val walked: List<Win>
-        var count: Int? = null
+        val black = Paint().apply { color = Color.BLACK }
+        val placed = mutableListOf<Win>()
         try {
-            if (target == null) {
-                // Every listed window but this app's: their password fields are in the display shot.
-                walked = before.filter { it.pkg != own }
-                if (!passwords(walked, masks)) return null
-                val shot = shot("display") { ex, cb -> service.takeScreenshot(Display.DEFAULT_DISPLAY, ex, cb) } ?: return null
-                if (shot.width != display.width() || shot.height != display.height()) { shot.recycle(); return null }
-                drawClipped(canvas, shot, 0, 0, scope.region)
-            } else {
-                walked = mutableListOf()
-                for ((w, clip) in scope.draws) {
-                    if (!passwords(listOf(w), masks)) return null
-                    val shot = shot("window ${w.id}") { ex, cb -> service.takeScreenshotOfWindow(w.id, ex, cb) } ?: continue
-                    // A floating window's picture includes its surface insets (its shadow), the same on each
-                    // side: 648x868 for a 480x700 dialog, measured. Another size cannot be placed: it stays black.
-                    // Whatever is drawn is clipped to the window's bounds in the scope anyway.
-                    val dx = shot.width - w.bounds.width()
-                    val dy = shot.height - w.bounds.height()
-                    if (dx < 0 || dy < 0 || dx % 2 != 0 || dy % 2 != 0) { shot.recycle(); continue }
-                    drawClipped(canvas, shot, w.bounds.left - dx / 2, w.bounds.top - dy / 2, clip)
-                    walked += w
+            // ponytail: one picture after the other, 15 to 100 ms each. Ask for them together if frames must come faster.
+            scope.draws.forEachIndexed { i, (w, clip) ->
+                if (secrets && w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                    // No picture of it at all (a key's pop-up can be anywhere in its window); black where it takes touches.
+                    canvas.drawPath(Region(clip).apply { op(w.touchable, Region.Op.INTERSECT) }.boundaryPath, black)
+                    return@forEachIndexed
                 }
-                count = walked.size
+                val (onScreen, inWindow) = seen[i]
+                // The window itself on screen (see place): the part of the frame that is its to fill.
+                val at = Rect(onScreen).apply { offset(-inWindow.left, -inWindow.top) }
+                val area = Region(clip).apply { op(at, Region.Op.INTERSECT) }
+                if (area.isEmpty) return@forEachIndexed
+                val shot = shot("window ${w.id}") { ex, cb -> shootWindow(w.id, ex, cb) }
+                val corner = shot?.let { place(onScreen, inWindow, it.width, it.height) }
+                if (shot == null || corner == null) {
+                    Log.w(TAG, "window ${w.id} (${w.pkg}) left black: " + if (shot == null) "no picture" else
+                        "its ${shot.width}x${shot.height} picture cannot be placed (shown as ${onScreen.width()}x${onScreen.height()}, is ${inWindow.width()}x${inWindow.height()})")
+                    shot?.recycle()
+                    // Black, so that nothing under this window shows where it is.
+                    canvas.drawPath(area.boundaryPath, black)
+                    return@forEachIndexed
+                }
+                drawClipped(canvas, shot, corner.x, corner.y, area)
+                placed += w
             }
-            // The screen must not have changed shape while it was read, and the password fields
-            // are read again after the pictures: a field that moved in between is masked at both places.
+            // Nothing may have changed while the pictures were taken: not the window list, not where a window
+            // is, not a password field (moved, come or gone). The wait above keeps a picture from showing a
+            // state older than the first read; this keeps it from showing a newer one.
             val after = service.readWindows() ?: return null
             if (shape(after) != shape(before)) return null
-            val ids = walked.map { it.id }.toSet()
-            if (!passwords(after.filter { it.id in ids }, masks)) return null
-            val black = Paint().apply { color = Color.BLACK }
-            masks.forEach { canvas.drawRect(it, black) }
-            drawn = walked.map { it.id }
-            return encode(out, display, count)
+            if (layout(wins.map { w -> after.first { it.id == w.id } }) != seen) return null
+            seen.forEach { rects -> rects.drop(2).forEach { canvas.drawRect(it, black) } }
+            drawn = placed.map { it.id }
+            return encode(out, display, if (target == null) null else placed.size)
         } catch (_: Late) {
             return null
         } finally {
@@ -261,12 +334,22 @@ class Screen(
         }
     }
 
-    /** Collect the password fields of `ws`; false when a tree cannot be read. */
-    private fun passwords(ws: List<Win>, into: MutableList<Rect>): Boolean = try {
-        ws.forEach { walk(it.root ?: throw TreeUnreadable("no root"), null, into) }
-        true
+    /**
+     * For each window: its root's bounds on screen, the same in the window's own coordinates, then
+     * its password fields. Null when a tree cannot be read. The system places all of them with the
+     * same copy of the window's position, so a picture laid down by the first two is under its masks.
+     */
+    private fun layout(ws: List<Win>): List<List<Rect>>? = try {
+        ws.map { w ->
+            // ponytail: one window that cannot be read stops every frame, in Whole phone scope too. If a phone
+            // has such a window all the time, leave that one black instead: no picture of it is taken then.
+            val root = w.root ?: throw TreeUnreadable("no root")
+            val fields = mutableListOf<Rect>()
+            walk(root, null, fields)
+            listOf(Rect().also(root::getBoundsInScreen), Rect().also(root::getBoundsInWindow)) + fields
+        }
     } catch (_: TreeUnreadable) {
-        false
+        null
     }
 
     override suspend fun tree(): List<AxNode> {
@@ -300,20 +383,29 @@ class Screen(
         return Frame(jpeg, w, h, listOf(0.0, 0.0, display.width().toDouble(), display.height().toDouble()), windows)
     }
 
+    /** What the platform answered: a picture or a refusal code; neither when the picture could not be copied. */
+    private class Shot(val picture: Bitmap?, val refusal: Int?)
+
     /**
-     * One screenshot, taken after this call began: a software copy, the hardware buffer closed.
-     * Null when refused (secure, or another reason: that window stays black); [Late] when it timed
-     * out or is still "too soon" after one more try (no frame). The platform limits each display and each window to one
-     * screenshot per ~333 ms (measured, README): calls for one `key` are spaced, and a "too soon"
-     * is tried once more after the spacing.
+     * One window's picture, taken after this call began: a software copy, the hardware buffer closed.
+     * Null when refused (secure, or another reason: that window stays black); [Late] when no answer
+     * came or it is still "too soon" on the second try (no frame).
+     *
+     * Two tries. The platform loses the answer to a window screenshot now and then and says so only
+     * 5 s later (README, "Device facts"): the first try waits [Tuning.SCREENSHOT_FIRST_TIMEOUT_MS],
+     * then the request is made again. The platform also limits each window to one screenshot per
+     * ~333 ms (measured): calls for one `key` are spaced.
+     * ponytail: a lost answer costs that first wait. Nothing in this process holds the platform's
+     * listener while an answer is on its way, so a garbage collection in between is the likely cause.
+     * If frames come too slowly on a real phone, allocate less per grab: keep the frame's bitmap, and
+     * ask for all pictures before copying one.
      */
-    private suspend fun shot(key: String, call: (java.util.concurrent.Executor, AccessibilityService.TakeScreenshotCallback) -> Unit): Bitmap? {
-        repeat(2) {
+    private suspend fun shot(key: String, call: (Executor, AccessibilityService.TakeScreenshotCallback) -> Unit): Bitmap? {
+        for (timeout in longArrayOf(Tuning.SCREENSHOT_FIRST_TIMEOUT_MS, Tuning.SCREENSHOT_TIMEOUT_MS)) {
             service.paceScreenshot(key)
             service.screenshots.incrementAndGet()
-            var refused: Int? = null
-            val got = withTimeoutOrNull(Tuning.SCREENSHOT_TIMEOUT_MS) {
-                suspendCancellableCoroutine { c ->
+            val got = withTimeoutOrNull(timeout) {
+                suspendCancellableCoroutine<Shot> { c ->
                     call(callbacks, object : AccessibilityService.TakeScreenshotCallback {
                         override fun onSuccess(r: AccessibilityService.ScreenshotResult) {
                             val hb = r.hardwareBuffer
@@ -322,33 +414,35 @@ class Screen(
                             } finally {
                                 hb.close()
                             }
-                            c.resume(copy)
+                            // An answer that comes after the wait ended is dropped, and its picture freed.
+                            c.resume(Shot(copy, null)) { _, late, _ -> late.picture?.recycle() }
                         }
 
-                        override fun onFailure(errorCode: Int) {
-                            refused = errorCode
-                            lastRefusal = errorCode
-                            c.resume(null)
-                        }
+                        override fun onFailure(errorCode: Int) = c.resume(Shot(null, errorCode))
                     })
                 }
+            } ?: continue
+            got.picture?.let { return it }
+            val code = got.refusal ?: throw Late()
+            lastRefusal = code
+            if (code != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                Log.w(TAG, "screenshot of $key refused: code $code")
+                return null
             }
-            if (got != null) return got
-            if (refused == null) throw Late() // timed out, or no picture in the answer
-            if (refused != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) return null
         }
-        throw Late() // still "too soon"
+        throw Late()
     }
 
-    /** No picture in time, or still "too soon": no frame at all (not a black window). */
+    /** No answer in time, or still "too soon": no frame at all (not a black window). */
     private class Late : Exception()
 
     private companion object {
+        const val TAG = "Freefall"
         val callbacks = Executors.newSingleThreadExecutor { Thread(it, "freefall-screenshots") }
     }
 }
 
-/** Waits until this service's last screenshot of `key` (a display or a window) is [Tuning.SCREENSHOT_SPACING_MS] old. */
+/** Waits until this service's last screenshot of `key` (a window) is [Tuning.SCREENSHOT_SPACING_MS] old. */
 private suspend fun FreefallService.paceScreenshot(key: String) {
     val wait = (lastScreenshotAt[key] ?: 0L) + Tuning.SCREENSHOT_SPACING_MS - System.nanoTime() / 1_000_000
     if (wait > 0) delay(wait)

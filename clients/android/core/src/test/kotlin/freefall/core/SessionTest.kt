@@ -318,6 +318,12 @@ class SessionTest {
         brain.push("computer.commands", """{"cmds":[{"cmd_id":"c","line":"press #3","seq":1,"element":{"table":"t1","n":3}}]}""")
         advanceUntilIdle()
         assertEquals("stale_target", err("c"))
+        // The screen cannot be read again: the same answer, which makes the brain look again, not end the task.
+        ax.nodes = screen(send)
+        ax.gone = true
+        brain.push("computer.commands", """{"cmds":[{"cmd_id":"d","line":"press #3","seq":1,"element":{"table":"t1","n":3}}]}""")
+        advanceUntilIdle()
+        assertEquals("stale_target", err("d"))
         assertEquals(1, ax.acts.size, "nothing was pressed")
     }
 

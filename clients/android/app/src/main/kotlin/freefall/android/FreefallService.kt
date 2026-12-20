@@ -25,10 +25,10 @@ class FreefallService : AccessibilityService() {
         val connected: StateFlow<FreefallService?> = current
     }
 
-    /** Screenshots requested from the platform by this instance, display and window ones alike. */
+    /** Screenshots requested from the platform by this instance: one per window and try. */
     val screenshots = AtomicInteger()
 
-    /** When the last screenshot of each display or window was requested (ms, monotonic). */
+    /** When the last screenshot of each window was requested (ms, monotonic). */
     internal val lastScreenshotAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /**

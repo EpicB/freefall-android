@@ -3,14 +3,21 @@ package freefall.android
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Region
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import freefall.android.Device.COVER
 import freefall.android.Device.COVER_COLOR
 import freefall.android.Device.FIXTURE
 import freefall.android.Device.FIXTURE_COLOR
+import freefall.android.Device.PASSWORD_COLOR
+import freefall.android.Device.REVEALED
 import freefall.android.Device.flatten
 import freefall.android.Device.grabFrame
 import freefall.android.Device.picture
@@ -33,6 +40,7 @@ import freefall.core.SessionRefused
 import freefall.core.Transport
 import freefall.core.elementTable
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
@@ -138,6 +146,14 @@ class SeeingTest {
         val sc = visibleScope(listOf(app, ownApp), display, "freefall.android", "t", emptyList())
         assertFalse(sc.region.contains(10, 1200))
         assertEquals(listOf(1), sc.draws.map { it.first.id })
+        val whole = visibleScope(listOf(own, ownApp, app), display, "freefall.android", null, emptyList())
+        assertEquals("Whole phone draws every window but this app's", listOf(1), whole.draws.map { it.first.id })
+        // An own window is cut where it is and where it takes touches, whichever reaches further.
+        val wide = Win(4, 4, 3, "freefall.android", Rect(0, 0, 500, 500), Region(0, 0, 10, 10))
+        val modal = Win(5, 4, 3, "freefall.android", Rect(0, 0, 10, 10), Region(0, 0, 500, 500))
+        for (w in listOf(wide, modal)) for (target in listOf("t", null)) {
+            assertFalse(visibleScope(listOf(app, w), display, "freefall.android", target, emptyList()).region.contains(100, 100))
+        }
         // With only own windows the scope is empty.
         assertTrue(visibleScope(listOf(ownApp), display, "freefall.android", "freefall.android", emptyList()).region.isEmpty)
     }
@@ -158,9 +174,10 @@ class SeeingTest {
     // ---- frames and the table -----------------------------------------------------------------
 
     @Test fun rule4_passwordFieldsAreMaskedAndNotListed() {
-        val t = fixture("hidden_password")
+        val t = fixture("hidden_password", "revealed_password")
         val (nodes, pw) = fixtureNodes()
-        assertEquals("both password fields found, the hidden one too", 2, pw.size)
+        assertEquals("three password fields found: the plain one, the hidden one, the one that shows its text", 3, pw.size)
+        assertTrue("a password is never read", nodes.none { REVEALED in listOfNotNull(it.title, it.value, it.label, it.placeholder) })
         val query = queryRect(nodes)
         for (sc in listOf(Screen(s, t), Screen(s, null))) {
             val f = grabFrame(sc)
@@ -174,7 +191,197 @@ class SeeingTest {
         assertTrue(els.any { it.role == "field" && it.placeholder == "Search" })
         assertTrue(els.any { it.role == "button" && it.title.equals("Search", true) })
         assertEquals("one field only: no password field", 1, els.count { it.role == "field" })
-        assertTrue(els.none { it.placeholder == "Password" || it.placeholder == "Hidden" })
+        assertTrue(els.none { it.placeholder == "Password" || it.placeholder == "Hidden" || it.placeholder == "Revealed" })
+        assertTrue("a password is never listed", els.none { REVEALED in listOfNotNull(it.title, it.value, it.label) })
+    }
+
+    @Test fun rule4_aMovingPasswordFieldNeverShows() {
+        // The field jumps, slides and rests in turn (FixtureActivity). No frame may show any of it;
+        // while it rests, frames still come.
+        val t = fixture("moving_password")
+        for (sc in listOf(Screen(s, t), Screen(s, null))) {
+            var frames = 0
+            var grabs = 0
+            val end = System.nanoTime() + 10_000_000_000
+            while (System.nanoTime() < end) {
+                grabs++
+                val f = runBlocking { sc.grab() } ?: continue
+                frames++
+                val p = picture(f)
+                assertEquals("password pixels in frame $frames of grab $grabs (scope ${sc.target})", 0, p.count(PASSWORD_COLOR))
+                assertTrue("the app is in the frame", p.count(FIXTURE_COLOR) > 10_000)
+            }
+            Log.i("FFTEST", "moving password, scope ${sc.target}: $frames frames of $grabs grabs")
+            assertTrue("frames come while the field rests (scope ${sc.target}): $frames of $grabs", frames > 0)
+        }
+    }
+
+    @Test fun rule4_aBusyMainThreadDoesNotLeaveOldMasks() {
+        // The platform keeps a copy of every node it has handed out and renews it from events, on this
+        // process's main thread. While that thread is busy the copy is old, and a mask from it is where
+        // the field was. Every read starts from an empty copy (readWindows), so it asks the app itself.
+        val t = fixture("moving_password")
+        // The fixture moves its field from the clock: 600 ms sliding, then 600 ms at rest (its MOVE_MS).
+        fun until(phase: Long) = SystemClock.sleep(((phase - SystemClock.uptimeMillis()) % 1200 + 1200) % 1200)
+        for (sc in listOf(Screen(s, t), Screen(s, null))) {
+            grabFrame(sc) // the platform's copy now holds the field
+            val release = CountDownLatch(1)
+            Handler(Looper.getMainLooper()).post { release.await() }
+            try {
+                var atRest = 0
+                repeat(3) {
+                    for (phase in longArrayOf(50, 650)) { // while it slides, then while it rests
+                        until(phase)
+                        val f = runBlocking { sc.grab() } ?: continue
+                        assertEquals("password pixels in a frame from $phase ms into the move (scope ${sc.target})", 0, picture(f).count(PASSWORD_COLOR))
+                        if (phase == 650L) atRest++
+                    }
+                }
+                assertTrue("frames come while the main thread is busy (scope ${sc.target})", atRest > 0)
+            } finally {
+                release.countDown()
+            }
+        }
+    }
+
+    @Test fun rule4_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw() {
+        // A node is where its view is now; the pixels are what the app drew last, a display frame or more
+        // behind. So no picture is asked for until Tuning.SETTLE_MS after the trees were read. No frame
+        // went wrong on the emulator without that wait (README, "Device facts"), so the wait itself is checked.
+        val t = fixture()
+        for (target in listOf(t, null)) {
+            var read = 0L
+            var gap = Long.MAX_VALUE
+            val sc = Screen(
+                s, target,
+                walk = { root, pkg, into -> readTree(root, pkg, into).also { read = System.nanoTime() } },
+                shootWindow = { id, ex, cb -> gap = minOf(gap, System.nanoTime() - read); s.takeScreenshotOfWindow(id, ex, cb) },
+            )
+            // The spacing between two pictures of one window is a wait of its own: let it run out first.
+            Thread.sleep(Tuning.SCREENSHOT_SPACING_MS + 100)
+            grabFrame(sc)
+            assertTrue("a picture was asked for ${gap / 1_000_000} ms after a tree was read (scope $target)", gap in Tuning.SETTLE_MS * 1_000_000 until 10_000_000_000)
+        }
+    }
+
+    @Test fun rule4_aWindowThatSlidesUpForTheKeyboardKeepsItsMask() {
+        // The keyboard comes up over the password field and the window slides its content up. Its tree then
+        // has every node moved by the slide, the root too, and the window's picture is not moved.
+        val t = fixture("yellow_password", "pan")
+        val slide = waitFor("the window slid up", 20_000) { Rect().also(windowOf(FIXTURE).root!!::getBoundsInScreen).top.takeIf { it < 0 } }
+        for (sc in listOf(Screen(s, t), Screen(s, null))) {
+            val p = picture(grabFrame(sc))
+            assertEquals("password pixels (scope ${sc.target}, slid by $slide)", 0, p.count(PASSWORD_COLOR))
+            assertTrue("the app is in the frame (scope ${sc.target})", p.count(FIXTURE_COLOR) > 10_000)
+        }
+    }
+
+    @Test fun rule4_thePasswordFieldOfAMovingWindowNeverShows() {
+        // The window jumps down, slides up and rests in turn (FixtureActivity). The window list and the tree
+        // are up to half a second behind a moving window (README, "Device facts"): a frame has the window
+        // where the tree has it, under its mask, or does not come.
+        fixture()
+        Device.start(COVER, "yellow_password", "moving_window")
+        val cover = Device.waitFixtureInFront(s, COVER)
+        for (sc in listOf(Screen(s, cover), Screen(s, null))) {
+            var frames = 0
+            var shown = 0
+            var grabs = 0
+            val end = System.nanoTime() + 8_000_000_000
+            while (System.nanoTime() < end) {
+                grabs++
+                val f = runBlocking { sc.grab() } ?: continue
+                frames++
+                val p = picture(f)
+                assertEquals("password pixels in frame $frames of grab $grabs (scope ${sc.target})", 0, p.count(PASSWORD_COLOR))
+                if (p.count(COVER_COLOR) > 10_000) shown++
+            }
+            Log.i("FFTEST", "moving window, scope ${sc.target}: the window in $shown of $frames frames of $grabs grabs")
+            assertTrue("the window is in frames (scope ${sc.target}): $shown of $frames of $grabs", shown > 0)
+        }
+    }
+
+    @Test fun rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen() {
+        fun ime() = s.readWindows()?.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.bounds
+        // Starts the fixture, taps its text field, and gives where the keyboard then takes touches.
+        fun keyboard(vararg extras: String): Pair<Target, Rect> {
+            val t = fixture(*extras)
+            waitFor("no keyboard yet", 20_000) { s.readWindows()?.takeIf { ime() == null } }
+            val q = queryRect(fixtureNodes().first)
+            Device.shell("input tap ${q.centerX()} ${q.centerY()}")
+            return t to waitFor("the keyboard up and still", 20_000) { ime()?.takeIf { it.height() > 300 && run { Thread.sleep(500); ime() == it } } }
+        }
+        // Without a password field the keyboard is in the frame: most of its area is keys (not black, not the app).
+        val open = keyboard("no_password").second
+        waitFor("the keyboard in a frame", 15_000) {
+            runBlocking { Screen(s, null).grab() }?.takeIf { f ->
+                val c = picture(f).colours(open)
+                c.count { !Device.black(it) && !Device.near(it, FIXTURE_COLOR) } > c.size / 2
+            }
+        }
+        // With one, a pressed key would spell the password out: no keyboard pixels, in either scope.
+        val (t, kb) = keyboard()
+        for (sc in listOf(Screen(s, null), Screen(s, t))) {
+            val p = picture(grabFrame(sc))
+            val bad = p.colours(kb).filterNot(Device::black)
+            assertTrue("black where the keyboard is (scope ${sc.target}): ${bad.size} pixels, e.g. ${bad.take(5).map(Integer::toHexString)}", bad.isEmpty())
+            assertTrue("the app is in the frame (scope ${sc.target})", p.count(FIXTURE_COLOR) > 10_000)
+        }
+    }
+
+    @Test fun rule4_aPictureGoesWhereItsWindowIsOrNowhere() {
+        // A picture laid down beside its window is beside its masks too. Bounds as measured on the emulator.
+        val full = Rect(0, 0, 1080, 2400)
+        assertEquals(Point(0, 0), place(full, full, 1080, 2400))
+        // A floating window's picture has its shadow around it, the same on every side.
+        assertEquals(Point(456, 1352), place(Rect(540, 1436, 1020, 2136), Rect(0, 0, 480, 700), 648, 868))
+        // A window that slid its content up for the keyboard: the picture stays at the window's corner.
+        assertEquals(Point(0, 0), place(Rect(0, -658, 1080, 1742), Rect(0, -658, 1080, 1742), 1080, 2400))
+        // The keyboard's window starts under the status bar, whatever its listed bounds say.
+        assertEquals(Point(0, 136), place(Rect(0, 136, 1080, 2400), Rect(0, 0, 1080, 2264), 1080, 2264))
+        // Shown smaller than it is (an opening animation), also when the margins happen to come out even.
+        assertNull(place(Rect(128, 286, 952, 2114), full, 1080, 2400))
+        assertNull(place(Rect(100, 100, 500, 500), Rect(0, 0, 600, 600), 600, 600))
+        // A picture smaller than its window, with an odd margin, or with unequal margins.
+        assertNull(place(full, full, 1078, 2398))
+        assertNull(place(full, full, 1081, 2401))
+        assertNull(place(full, full, 1084, 2402))
+    }
+
+    @Test fun aScreenThatChangesWhileItIsReadGivesNoFrame() {
+        val t = fixture()
+        var first = true
+        // Another app's window opens after the window list was read and before the pictures are checked.
+        val sc = Screen(s, t, walk = { root, pkg, into ->
+            if (first) {
+                first = false
+                Device.start(COVER)
+                waitFor("cover listed", 20_000) { s.readWindows()?.takeIf { ws -> ws.any { it.pkg == COVER } } }
+            }
+            readTree(root, pkg, into)
+        })
+        runBlocking { assertNull("the window list changed during the read", sc.grab()) }
+        assertFalse(first)
+        assertNotNull("and once it is still, frames come again", grabFrame(sc))
+    }
+
+    @Test fun aLostScreenshotAnswerIsAskedForAgain() {
+        val t = fixture()
+        // The platform loses the answer to a window screenshot now and then (README, "Device facts").
+        // Here the first request of each grab is never answered at all.
+        var asked = 0
+        val sc = Screen(s, t, shootWindow = { id, ex, cb -> if (asked++ > 0) s.takeScreenshotOfWindow(id, ex, cb) })
+        // Three goes: the platform can lose the second answer by itself.
+        val f = (1..3).firstNotNullOfOrNull { asked = 0; runBlocking { sc.grab() } }
+        assertNotNull("the second request gives the frame", f)
+        assertEquals(1, f!!.windows)
+        assertTrue(picture(f).count(FIXTURE_COLOR) > 10_000)
+        // Never answered: no frame, and no black one either. Two waits, then it gives up.
+        val deaf = Screen(s, t, shootWindow = { _, _, _ -> })
+        val t0 = System.nanoTime()
+        runBlocking { assertNull("no answer: no frame", deaf.grab()) }
+        val ms = (System.nanoTime() - t0) / 1_000_000
+        assertTrue("gave up after both waits: $ms ms", ms in Tuning.SCREENSHOT_FIRST_TIMEOUT_MS + Tuning.SCREENSHOT_TIMEOUT_MS..10_000)
     }
 
     @Test fun rule4_anUnreadableTreeGivesNoFrame() {
@@ -193,10 +400,10 @@ class SeeingTest {
         repeat(3) { runBlocking { assertNull(whole.grab()); assertNull(app.grab()) } }
         assertThrows(TreeUnreadable::class.java) { runBlocking { app.tree() } }
         // Only the status bar unreadable: still no frame in Whole phone scope.
-        val systemUi = Screen(s, null) { root, pkg, into ->
+        val systemUi = Screen(s, null, walk = { root, pkg, into ->
             if (root.packageName == "com.android.systemui") throw TreeUnreadable("test")
             readTree(root, pkg, into)
-        }
+        })
         repeat(3) { runBlocking { assertNull(systemUi.grab()) } }
     }
 
@@ -231,7 +438,9 @@ class SeeingTest {
         coverOverFixture()
         val cover = Device.waitFixtureInFront(s, COVER)
         val sc = Screen(s, cover)
-        val f = grabFrame(sc)
+        // A window that has just opened can give a picture that cannot be placed yet: it stays black and is
+        // not counted (logged as "does not fit"). Wait for the frame that has it.
+        val f = waitFor("the cover in a frame", 15_000) { runBlocking { sc.grab() }?.takeIf { it.windows == 1 } }
         val p = picture(f)
         assertEquals("no fixture pixels", 0, p.count(FIXTURE_COLOR))
         val cb = windowOf(COVER).bounds
@@ -274,6 +483,23 @@ class SeeingTest {
         runBlocking { assertNull("own activity alone: nothing to draw", Screen(s, Target(s.packageName, "Freefall")).grab()) }
     }
 
+    @Test fun rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames() {
+        val t = fixture()
+        // Like the ink layer of Phase 6. The window list does not have such a window, so the scope cannot
+        // cut it out. It is not in frames because a frame is made of the other apps' own pictures.
+        overlays += Device.addOverlay(s, Rect(100, 1000, 500, 1400), Color.GREEN, touchable = false)
+        waitFor("the overlay on the display", 10_000) {
+            val shot = Device.automation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
+            Device.near(shot.getPixel(300, 1300), Color.GREEN).also { shot.recycle() }.takeIf { it }
+        }
+        assertTrue("not in the window list", s.readWindows()!!.none { it.pkg == s.packageName })
+        for (sc in listOf(Screen(s, t), Screen(s, null))) {
+            val p = picture(grabFrame(sc))
+            assertEquals("own pixels (scope ${sc.target})", 0, p.count(Color.GREEN))
+            assertTrue("the app shows where the overlay is (scope ${sc.target})", p.anyNear(Rect(150, 1190, 450, 1350), FIXTURE_COLOR))
+        }
+    }
+
     // ---- verify items -----------------------------------------------------------------------
 
     @Test fun verify_secureWindowIsRefusedAndBlack() {
@@ -284,13 +510,22 @@ class SeeingTest {
         assertEquals(AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW, app.lastRefusal)
         val full = Rect(0, 0, 1080, 2400)
         assertTrue(picture(f).allBlack(full))
-        val df = grabFrame(Screen(s, null))
-        val d = picture(df)
-        // The status bar and the gesture handle are drawn over the secure window (seen: README); the rest is its area.
-        val area = Rect(windowOf(FIXTURE).bounds).apply { top = windowOf("com.android.systemui").bounds.bottom; bottom -= 150 }
+        assertTrue("a window that is not drawn adds no elements", table(app, f).isEmpty())
+        val d = picture(grabFrame(Screen(s, null)))
         assertEquals(0, d.count(FIXTURE_COLOR))
-        val bad = d.colours(area).filterNot(Device::black)
-        assertTrue("display shot black where the secure window is: ${bad.size} pixels, e.g. ${bad.take(5).map { Integer.toHexString(it) }}", bad.isEmpty())
+        // Whole phone: the status bar is another window and is drawn; all below it is the secure window's, left black.
+        val bar = windowOf("com.android.systemui").bounds
+        assertFalse("the status bar is drawn", d.allBlack(bar))
+        val bad = d.colours(Rect(windowOf(FIXTURE).bounds).apply { top = bar.bottom }).filterNot(Device::black)
+        assertTrue("black where the secure window is: ${bad.size} pixels, e.g. ${bad.take(5).map(Integer::toHexString)}", bad.isEmpty())
+        // A secure window over another app's: black where it is, so nothing of the window under it shows there.
+        fixture()
+        Device.start(COVER, "secure")
+        val cover = waitFor("the secure cover listed", 20_000) { s.readWindows()?.firstOrNull { it.pkg == COVER }?.bounds }
+        val over = picture(waitFor("the app around the cover in a frame", 15_000) {
+            runBlocking { Screen(s, null).grab() }?.takeIf { picture(it).count(FIXTURE_COLOR) > 10_000 }
+        })
+        assertTrue("black where the secure cover is ($cover)", over.allBlack(cover))
     }
 
     @Test fun verify_windowShotOfAnotherAppHasNoOverlay() {
@@ -427,15 +662,24 @@ class SeeingTest {
 
     /** Timings for the README (logged as FFTEST); asserts only that frames come. */
     @Test fun measure() {
-        val t = fixture()
-        for ((name, sc) in listOf("app" to Screen(s, t), "phone" to Screen(s, null))) {
-            repeat(3) {
-                Thread.sleep(Tuning.CAPTURE_GAP_MS)
-                val a = System.nanoTime()
-                val f = runBlocking { sc.grab() }
-                Log.i("FFTEST", "grab $name ${(System.nanoTime() - a) / 1_000_000} ms jpeg=${f?.jpeg?.size}")
-                assertNotNull(f)
+        fun time(what: String, t: Target, atLeast: Int) {
+            for ((name, sc) in listOf("app" to Screen(s, t), "phone" to Screen(s, null))) {
+                val frames = (1..3).count {
+                    Thread.sleep(Tuning.CAPTURE_GAP_MS)
+                    val a = System.nanoTime()
+                    val f = runBlocking { sc.grab() }
+                    Log.i("FFTEST", "grab $what $name ${(System.nanoTime() - a) / 1_000_000} ms jpeg=${f?.jpeg?.size}")
+                    f != null
+                }
+                assertTrue("$what, $name: $frames frames of 3 grabs", frames >= atLeast)
             }
+            Log.i("FFTEST", "$what: ${Device.treeOf(s, t).size} nodes")
         }
+        time("fixture", fixture(), 3)
+        // A real app, for what a larger tree costs (it is read twice per frame). Its screen may still be loading.
+        Device.shell("am start -W -a android.settings.SETTINGS")
+        val settings = waitFor("Settings in front", 20_000) { s.frontTarget()?.takeIf { it.pkg == "com.android.settings" } }
+        grabFrame(Screen(s, null))
+        time("settings", settings, 1)
     }
 }
