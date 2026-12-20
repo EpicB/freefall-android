@@ -3,6 +3,10 @@ package freefall.fixture
 import android.app.Activity
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
+import android.widget.ScrollView
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -40,10 +44,18 @@ class FixtureActivity : Activity() {
         const val REVEALED = "hunter2"
         const val MOVE_MS = 600L
         const val MOVE_PX = 900f
+        const val PAD_H = 500
+        const val LIST_H = 1000
+        const val ROWS = 100
+        const val ROW_H = 100
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("second", false)) return setContentView(TextView(this).apply {
+            text = "Second screen"; setBackgroundColor(FIXTURE_COLOR)
+        })
+        if (intent.getBooleanExtra("play", false)) return setContentView(play())
         val cover = packageName.endsWith(".cover")
         if (intent.getBooleanExtra("secure", false)) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val query = EditText(this).apply { hint = "Search"; inputType = InputType.TYPE_CLASS_TEXT }
@@ -121,6 +133,63 @@ class FixtureActivity : Activity() {
             }
         } else {
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(FIXTURE_COLOR))
+        }
+    }
+
+    /**
+     * The `play` screen, for the acting tests. Top to bottom: `pad` (a [PAD_H] px tall area that
+     * says what reached it: `tap`, `double tap`, `long press`, `stroke DX DY` from real touches,
+     * `click N` and `long click` from accessibility actions), `field` (text "abc", IME action
+     * Search, which says `editor search` in `editor`), `scrolled` (the list's scrollY) and a
+     * [LIST_H] px list of [ROWS] rows of [ROW_H] px.
+     */
+    private fun play(): View {
+        val said = TextView(this).apply { text = "pad: none" }
+        val editor = TextView(this).apply { text = "editor: none" }
+        val scrolled = TextView(this).apply { text = "scrolled 0" }
+        var clicks = 0
+        val pad = object : View(this) {
+            var down: MotionEvent? = null
+            val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean { said.text = "pad: tap"; return true }
+                override fun onDoubleTap(e: MotionEvent): Boolean { said.text = "pad: double tap"; return true }
+                override fun onLongPress(e: MotionEvent) { said.text = "pad: long press" }
+            })
+            override fun onTouchEvent(e: MotionEvent): Boolean {
+                if (e.actionMasked == MotionEvent.ACTION_DOWN) down = MotionEvent.obtain(e)
+                if (e.actionMasked == MotionEvent.ACTION_UP) down?.let { d ->
+                    val dx = (e.rawX - d.rawX).toInt(); val dy = (e.rawY - d.rawY).toInt()
+                    if (Math.abs(dx) > 100 || Math.abs(dy) > 100) said.text = "pad: stroke $dx $dy"
+                }
+                detector.onTouchEvent(e)
+                return true
+            }
+        }.apply {
+            setBackgroundColor(0xFF1B4FA0.toInt())
+            contentDescription = "pad"
+            setOnClickListener { clicks++; said.text = "pad: click $clicks" }
+            setOnLongClickListener { said.text = "pad: long click"; true }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, PAD_H)
+        }
+        val field = EditText(this).apply {
+            setText("abc"); hint = "field"; isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { _, action, _ -> editor.text = if (action == EditorInfo.IME_ACTION_SEARCH) "editor search" else "editor $action"; true }
+        }
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            repeat(ROWS) { i -> addView(TextView(context).apply { text = "row $i"; height = ROW_H }) }
+        }
+        val list = ScrollView(this).apply {
+            addView(rows)
+            setOnScrollChangeListener { _, _, y, _, _ -> scrolled.text = "scrolled $y" }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LIST_H)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 160, 48, 48)
+            setBackgroundColor(FIXTURE_COLOR)
+            listOf(said, pad, field, editor, scrolled, list).forEach(::addView)
         }
     }
 }

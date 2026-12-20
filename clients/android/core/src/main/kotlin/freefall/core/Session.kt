@@ -393,7 +393,10 @@ class Session(
                 val (p, q) = x(line.x2, line.y2)
                 Gesture.Drag(a, b, p, q)
             }
-            is Line.Scroll -> x(line.x, line.y).let { Gesture.Scroll(it.first, it.second, line.dx, line.dy) }
+            // The model writes the amount in frame pixels; the phone scrolls in screen pixels.
+            is Line.Scroll -> x(line.x, line.y).let {
+                Gesture.Scroll(it.first, it.second, Math.round(line.dx * m.region[2] / m.frameW).toInt(), Math.round(line.dy * m.region[3] / m.frameH).toInt())
+            }
             else -> fail("bad_command: unsupported line")
         }
     }

@@ -215,6 +215,89 @@ already, so that check is a second lock on the same door. Four breaks of `Freefa
 screenshot on every event, no gap between captures, two callers at once, no heartbeat) were
 noticed the same way.
 
+## Acting (phase 5)
+
+Files: `app/.../Acting.kt` (the executor `Hands`, element lines `FreefallService.act`, rule 11
+`screenUsable()`), `Seeing.kt` (`act` and the rule 11 checks in `grab`/`tree`), `Tuning.kt` (the
+acting timings), `FreefallService.kt` (the brain and the session), `fixture/.../FixtureActivity.kt`
+(the `second` and `play` screens; the default layout is unchanged), `core/.../Session.kt` (scroll
+amounts scaled from frame to screen pixels), `app/src/androidTest/.../ActingTest.kt`.
+
+### How a command is carried out and guarded
+
+`:core` checks the mode, the element table and the stale target first, then calls
+`Hands.perform` (pointer and key lines) or `Screen.act` (element lines). Every call starts with
+rule 11: while the screen is off or the keyguard is locked, `grab()` gives null, `tree()` throws,
+and every action gives `bad_command`.
+
+- **Drive** touches through `dispatchGesture`, one stroke of at most 1 s. Every point, and every
+  8 px along a drag or swipe path, must lie in `visibleScope(...)` built from a window list read at
+  that moment, else `off_target_window`. A long press lasts the long-press timeout plus 200 ms; a
+  scroll is a swipe opposite to the amount, centred on the point, shortened until it fits the
+  scope. If the system cancels a stroke (a real touch), the command fails with `UserInterrupted`,
+  and `:core` sends the nack. No touch is ever injected to cancel one.
+- **Background** touches nothing. A click or scroll goes to the deepest node of the target's top
+  window under the point, or its nearest ancestor that takes the action. That node must be visible
+  and enabled (`off_target_element`, `element_disabled`). A scroll is one page in the direction.
+- **Keys and text** go to the editor that has the input connection (polled on the main thread for
+  up to 1.2 s), but never to an editor of this app, and in This app scope only to the target's
+  (`off_target_window`). The fallback with no connection is SET_TEXT on the focused editable node,
+  under the same rule. Return runs the editor action, or else sends Enter. Back is refused when the
+  focused window is this app's or, in This app scope, is not the target's. Home is refused while a
+  target is bound (`off_target_app`). Password text is never read.
+- **open** compares the label exactly, ignoring case, with the launcher activities, but not with
+  this app's own (`open_not_found`). In This app scope it is refused for an app that is not the
+  target, and for any link. Links must be http or https. The wait ends when a window of the app
+  shows up, and the answer is `workspace`.
+- Element lines: the handle must refresh, and the node must be the target's. Press clicks it or its
+  nearest clickable ancestor (`ax-press`), Focus gives `ax-focus`, Insert sets the text of an
+  enabled, editable node (`ax-value`).
+
+### Service API (for phases 6 and 7)
+
+- `service.hooks`, `service.consentStore` and `service.brainConfig` (JSON overrides for
+  `android_brain.start`). The defaults say no to consent and to every confirmation.
+- `suspend fun task(text, mode = DryRun, thisApp = false, driveConsent = false)`. The scope is
+  Whole phone unless `thisApp`, which binds `frontTarget()` (otherwise `IllegalStateException`).
+  The session is reused unless the mode, target, consent or brain changed. `start()` asks for
+  consent; the first frame is sent, then the text. Frames run until the brain has been idle for
+  1.5 s, or until nothing happens within 10 s. It returns once the text is sent; follow progress
+  through `hooks`.
+- `stop()` stops the task. `shutdown()` closes the session and the brain. A closed session is
+  forgotten.
+- The brain starts on first use (`Python.start` once per process, a new 64-hex token for each
+  start) and restarts when `brainConfig` changes.
+- Phase 6: call `task` and `stop` off the main thread; set `ownRects` before the widget shows. The
+  hooks are called off the main thread, so post UI work to the main thread.
+- Phase 7: write `brainConfig` from settings and give a real `consentStore`.
+
+### Where phase 5 differs from PLAN.md
+
+- The session key also holds the brain port, so a restarted brain gives a new session.
+- `open` checks This app scope in `:app` as well as in `:core`.
+- Return by Enter key and Delete answer `pid-events`; Back answers `pid-events`.
+- `SWIPE_PER_PX` is 1.0: 400 px asked scrolled 429 px.
+- The real-touch test is gated (`-Pandroid.testInstrumentationRunnerArguments.realtouch=true`) and
+  did not pass here: see Device facts.
+
+### Breaks (phase 5)
+
+Each guard was broken in turn, the tests listed were run, then it was restored. Every break failed.
+
+| Break | Failing tests |
+|---|---|
+| touch point check | rule5_tapOnOwnWindowIsRefused, rule10_tapOnCoverIsRefusedInThisAppScope |
+| stroke path sampling | rule5_tapOnOwnWindowIsRefused, rule10_tapOnCoverIsRefusedInThisAppScope |
+| Background point in scope | rule10_tapOnCoverIsRefusedInThisAppScope |
+| no own editor | rule5_textIsNotTypedIntoOwnEditor |
+| target's editor only | rule10_keysAndTextGoOnlyToTheTargetsEditor |
+| back: focused window | rule10_tapOnCoverIsRefusedInThisAppScope, rule5_textIsNotTypedIntoOwnEditor |
+| home with a target | touchesOutsideTheScopeAndOddValuesAreRefused |
+| element line: target's node | rule10_tapOnCoverIsRefusedInThisAppScope |
+| rule 11 in the executor / grab / tree | rule11_screenOffGivesNoFrameAndNoAction (each) |
+| open: never own, open: target only | openBringsTheAppToTheFront (each) |
+| link scheme | openLinksAreHttpOnly |
+
 ## Test emulator
 
 `./emulator.sh` starts the `freefall_test` AVD headless on port 5584, detached, and returns once
@@ -431,6 +514,28 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
 - The element table lists the target's elements also where another app's window covers them; the
   frame is black there. Upstream's clients do the same.
 - `dialog` is never set in the element table.
+
+### Acting (phase 5, emulator-5584, Android 16)
+
+- **Input connection with the keyboard hidden.** It exists: typing went through `commitText`
+  (`ax-insert`) while `mInputShown` was false.
+- **Real touch versus a dispatched gesture.** *Not verified.* `adb shell input tap/swipe` does not
+  cancel a gesture (96 strokes completed). Emulator console touch events show up in `getevent` but
+  press nothing. So no real touch could be made here, and the `onCancelled` path is untested on a
+  device. Do not try them: Gboard takes them for a stylus and then shows its stylus toolbar and
+  tutorial instead of the keyboard, which breaks the keyboard tests in `SeeingTest`. Clearing
+  Gboard's data (`pm clear com.google.android.inputmethod.latin`) and rebooting the emulator put it
+  right.
+- **Starting an activity from the service in the background.** It works: `open "fixture"` from the
+  home screen brought it to the front.
+- **Back with the keyboard up.** It only hides the keyboard; the screen stays.
+- **Scroll swipe.** A 400 px scroll (screen pixels) moved the list 429 px.
+- `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks` (phase 4) sometimes fails after
+  `ActingTest` in the same run ("frames come while the main thread is busy (scope null)"). It
+  needs a Whole phone frame to finish in the field's 550 ms rest, and the emulator was short of
+  memory (about 1 GB in swap). It passes alone, and in most runs of the full suite. It was left as it
+  is.
+- An exiting window's tree can briefly fail to read ("a node went away"); the next frame is fine.
 
 ### Commands
 

@@ -54,6 +54,16 @@ class SessionTest {
     }
 
     @Test
+    fun scrollAmountsAreScaledToScreenPixels() = runTest {
+        capture.frame = Frame(byteArrayOf(1), 540, 1200, listOf(0.0, 0.0, 1080.0, 2400.0))
+        val s = session(Mode.Drive, drive = true)
+        s.start(); s.captureOnce()
+        brain.commands("scroll 100 200 -30 250")
+        advanceUntilIdle()
+        assertEquals(Gesture.Scroll(201.0, 401.0, -60, 500), input.performed.single().first)
+    }
+
+    @Test
     fun rule2_guideNeverActsButShows() = runTest {
         started(Mode.Guide)
         assertEquals("dry-run", brain.of("session.create").single()["input_backend"]!!.jsonPrimitive.content)

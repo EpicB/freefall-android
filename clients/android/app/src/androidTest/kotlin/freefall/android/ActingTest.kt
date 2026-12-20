@@ -1,0 +1,508 @@
+package freefall.android
+
+import android.content.Intent
+import android.graphics.Rect
+import android.os.PowerManager
+import android.util.Log
+import android.view.WindowManager
+import android.widget.EditText
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import freefall.android.Device.COVER
+import freefall.android.Device.COVER_RECT
+import freefall.android.Device.FIXTURE
+import freefall.android.Device.shell
+import freefall.android.Device.waitFor
+import freefall.core.AxAction
+import freefall.core.AxNode
+import freefall.core.ConsentStore
+import freefall.core.DeviceError
+import freefall.core.Gesture
+import freefall.core.Hooks
+import freefall.core.Incoming
+import freefall.core.Key
+import freefall.core.Mode
+import freefall.core.OWNER_BRAIN_ROLE
+import freefall.core.Owner
+import freefall.core.Session
+import freefall.core.SessionConfig
+import freefall.core.TaskUpdated
+import freefall.core.Transport
+import freefall.core.UserInterrupted
+import java.util.Collections
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.AfterClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Phase 5 on the emulator: the executor, its guards, and whole tasks through the service API. */
+@RunWith(AndroidJUnit4::class)
+class ActingTest {
+    private lateinit var s: FreefallService
+    private val overlays = mutableListOf<android.view.View>()
+    private val fixtureT = Target(FIXTURE, "Fixture")
+
+    companion object {
+        private const val TAG = "ActingTest"
+        @JvmStatic @AfterClass fun restore() = Device.restoreSettings()
+    }
+
+    @Before fun setUp() {
+        s = Device.service()
+        s.ownRects = emptyList()
+    }
+
+    @After fun tearDown() {
+        runBlocking { s.shutdown() }
+        s.hooks = object : Hooks {}
+        s.brainConfig = "{}"
+        overlays.forEach { runCatching { Device.removeOverlay(s, it) } }
+        awake()
+        Device.home()
+    }
+
+    // ---- helpers --------------------------------------------------------------------------
+
+    private fun nodes(t: Target = fixtureT) = Device.treeOf(s, t)
+    private fun AxNode.says(text: String) = listOf(title, label, value).any { it?.contains(text) == true }
+    private fun shows(text: String) = nodes().any { it.says(text) }
+    private fun node(match: (AxNode) -> Boolean) = waitFor("a node", 10_000) { nodes().firstOrNull(match) }
+    private fun nodeSaying(text: String) = node { it.says(text) }
+    private fun AxNode.cx() = rect[0] + rect[2] / 2.0
+    private fun AxNode.cy() = rect[1] + rect[3] / 2.0
+    private fun saw(text: String, ms: Long = 5_000) = waitFor("'$text' on screen", ms) { shows(text).takeIf { it } }
+
+    private fun default(): Target = Device.start(FIXTURE).let { Device.waitFixtureInFront(s) }
+    private fun play() { Device.start(FIXTURE, "play"); nodeSaying("pad: none") }
+    private fun query() = node { it.role == "field" && it.placeholder == "Search" }
+    private fun search() = node { it.role == "button" && it.title.equals("Search", ignoreCase = true) }
+    private fun field() = node { it.role == "field" && it.placeholder == "field" }
+
+    private fun act(h: Hands, g: Gesture, mode: Mode) = runBlocking { h.perform(g, mode) }
+    private fun refused(code: String, block: () -> Any?) {
+        try {
+            block()
+            fail("expected $code")
+        } catch (e: DeviceError) {
+            assertTrue("${e.error} is not $code", e.error.startsWith(code))
+        }
+    }
+
+    private fun awake() {
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        waitFor("screen on and unlocked", 10_000) { s.screenUsable().takeIf { it } }
+    }
+
+    // ---- the Phase 5 table, against the executor -------------------------------------------
+
+    @Test fun resultsForJevInBackground() {
+        val t = default()
+        val sc = Screen(s, t)
+        assertEquals("ax-value", runBlocking { sc.act(query(), AxAction.Insert, "Jev") })
+        val b = search()
+        assertEquals("ax-press", act(Hands(s, t), Gesture.Tap(b.cx(), b.cy()), Mode.Background))
+        saw("Results for Jev")
+    }
+
+    @Test fun resultsForJevInDrive() {
+        val t = default()
+        val h = Hands(s, null)
+        val q = query()
+        assertEquals("hid-events", act(h, Gesture.Tap(q.cx(), q.cy()), Mode.Drive))
+        assertEquals("ax-insert", act(h, Gesture.TypeText("Jev"), Mode.Drive))
+        val b = search()
+        act(Hands(s, t), Gesture.Tap(b.cx(), b.cy()), Mode.Drive)
+        saw("Results for Jev")
+    }
+
+    @Test fun drivePadGestures() {
+        play()
+        val h = Hands(s, fixtureT)
+        val p = node { it.label == "pad" }
+        act(h, Gesture.LongPress(p.cx(), p.cy()), Mode.Drive); saw("pad: long press")
+        act(h, Gesture.DoubleTap(p.cx(), p.cy()), Mode.Drive); saw("pad: double tap")
+        act(h, Gesture.Drag(p.cx() - 200, p.cy() - 100, p.cx() + 200, p.cy() + 100), Mode.Drive); saw("pad: stroke")
+        act(h, Gesture.Tap(p.cx(), p.cy()), Mode.Drive); saw("pad: tap")
+    }
+
+    @Test fun driveScrollMovesAboutTheAmount() {
+        play()
+        val h = Hands(s, fixtureT)
+        val r = nodeSaying("row 4")
+        val asked = 400
+        assertEquals("hid-events", act(h, Gesture.Scroll(r.cx(), r.cy(), 0, asked), Mode.Drive))
+        Thread.sleep(1500) // any fling settles
+        val y = nodeSaying("scrolled ").title!!.removePrefix("scrolled ").trim().toInt()
+        Log.i(TAG, "verify: scroll asked $asked px, the list scrolled $y px")
+        assertTrue("scrolled $y for $asked", y in (asked * 0.7).toInt()..(asked * 1.3).toInt())
+    }
+
+    @Test fun backgroundPadAndList() {
+        play()
+        val h = Hands(s, fixtureT)
+        val p = node { it.label == "pad" }
+        act(h, Gesture.Tap(p.cx(), p.cy()), Mode.Background); saw("pad: click 1")
+        act(h, Gesture.DoubleTap(p.cx(), p.cy()), Mode.Background); saw("pad: click 3")
+        act(h, Gesture.LongPress(p.cx(), p.cy()), Mode.Background); saw("pad: long click")
+        val r = nodeSaying("row 4")
+        assertEquals("ax-press", act(h, Gesture.Scroll(r.cx(), r.cy(), 0, 300), Mode.Background))
+        waitFor("list scrolled", 5_000) { nodeSaying("scrolled ").title!!.endsWith(" 0").not().takeIf { it } }
+        // The label above the pad takes no click: nothing under the point does.
+        val said = nodeSaying("pad: ")
+        refused("off_target_element") { act(h, Gesture.Tap(said.cx(), said.cy()), Mode.Background) }
+    }
+
+    @Test fun pressBackLeavesTheSecondScreen() {
+        default()
+        shell("am start -W -n $FIXTURE/freefall.fixture.FixtureActivity --ez second true -d freefall://second") // other data: a new activity, not the old task brought up
+        saw("Second screen")
+        waitFor("second screen focused", 5_000) { s.windows.firstOrNull { it.isFocused }?.root?.let { r -> Device.flatten(readTree(r, FIXTURE, mutableListOf())).any { it.says("Second screen") } }?.takeIf { it } }
+        assertEquals("pid-events", act(Hands(s, fixtureT), Gesture.PressKey(Key.Back), Mode.Drive))
+        waitFor("first screen back", 10_000) { nodes().takeIf { ns -> ns.none { it.says("Second screen") } && ns.any { it.title.equals("Search", ignoreCase = true) } } }
+    }
+
+    @Test fun pressReturnRunsTheEditorAction() {
+        play()
+        val h = Hands(s, fixtureT)
+        val f = field()
+        act(h, Gesture.Tap(f.cx(), f.cy()), Mode.Drive)
+        assertEquals("ax-confirm", act(h, Gesture.PressKey(Key.Return), Mode.Drive))
+        saw("editor search")
+    }
+
+    private fun keyboardUp() = shell("dumpsys input_method").contains("mInputShown=true")
+
+    /** What Back does while the keyboard is up (README, "Device facts"). */
+    @Test fun backWithTheKeyboardUp() {
+        play()
+        val h = Hands(s, fixtureT)
+        val f = field()
+        act(h, Gesture.Tap(f.cx(), f.cy()), Mode.Drive)
+        val up = runCatching { waitFor("keyboard up", 5_000) { keyboardUp().takeIf { it } } }.isSuccess
+        assertEquals("pid-events", act(h, Gesture.PressKey(Key.Back), Mode.Drive))
+        Thread.sleep(1000)
+        val still = shows("pad: none")
+        Log.i(TAG, "verify: keyboard up before Back: $up; after Back: keyboard up ${keyboardUp()}, play screen still there $still")
+        if (up) assertTrue("Back with the keyboard up left the screen", still && !keyboardUp())
+    }
+
+    @Test fun deleteDeletes() {
+        play()
+        val h = Hands(s, fixtureT)
+        val f = field()
+        // Focus through the node: the cursor goes to the end of "abc".
+        runBlocking { Screen(s, fixtureT).act(f, AxAction.Focus, null) }
+        Log.i(TAG, "verify: typing with the keyboard ${if (keyboardUp()) "up" else "hidden"}")
+        assertEquals("ax-insert", act(h, Gesture.TypeText("Z"), Mode.Background))
+        waitFor("Z typed", 5_000) { field().value?.takeIf { it.contains("Z") } }
+        assertEquals("pid-events", act(h, Gesture.PressKey(Key.Delete), Mode.Background))
+        assertEquals("abc", waitFor("Z deleted", 5_000) { field().value?.takeIf { !it.contains("Z") } })
+    }
+
+    @Test fun openBringsTheAppToTheFront() {
+        Device.home()
+        val h = Hands(s, null)
+        assertEquals("workspace", act(h, Gesture.Open("fixture"), Mode.Drive))
+        waitFor("fixture in front", 10_000) { s.frontTarget()?.takeIf { it.pkg == FIXTURE } }
+        refused("open_not_found") { act(h, Gesture.Open("No Such App"), Mode.Drive) }
+        // This app's own activities never open: its label is not found.
+        val own = s.packageManager.getApplicationLabel(s.applicationInfo).toString()
+        refused("open_not_found") { act(h, Gesture.Open(own), Mode.Drive) }
+        // This app scope: only the target opens.
+        refused("off_target_app") { act(Hands(s, Target("x.y", "X")), Gesture.Open("fixture"), Mode.Background) }
+        refused("off_target_app") { act(Hands(s, fixtureT), Gesture.Open("https://example.org"), Mode.Background) }
+    }
+
+    /** No link is opened on the emulator: only the refusals and the intent built. */
+    @Test fun openLinksAreHttpOnly() {
+        val i = viewIntent("https://example.org/a")
+        assertEquals(Intent.ACTION_VIEW, i.action)
+        assertEquals("https", i.data!!.scheme)
+        assertTrue(i.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
+        for (bad in listOf("javascript:alert(1)", "file:///sdcard/x", "intent://x#Intent;end", "content://x/y", "ftp://example.org", "http://"))
+            refused("bad_command") { viewIntent(bad) }
+    }
+
+    @Test fun touchesOutsideTheScopeAndOddValuesAreRefused() {
+        default()
+        val h = Hands(s, null)
+        refused("off_target_window") { act(h, Gesture.Tap(-5.0, 100.0), Mode.Drive) }
+        refused("off_target_window") { act(h, Gesture.Drag(500.0, 500.0, 500.0, 5000.0), Mode.Drive) }
+        refused("bad_command") { act(h, Gesture.Tap(500.0, 500.0), Mode.DryRun) }
+        refused("off_target_app") { act(Hands(s, fixtureT), Gesture.PressKey(Key.Home), Mode.Drive) }
+    }
+
+    // ---- the touch guard: a real touch ends a gesture --------------------------------------
+
+    /**
+     * Needs a real touch, which the device side cannot make: `input` from the shell does not cancel a
+     * dispatched gesture (README, "Device facts"). Run with the instrumentation argument `realtouch=true`
+     * while the PC taps the screen through the emulator console (`adb emu event mouse ...`); skipped otherwise.
+     */
+    @Test fun realTouchCancelsAGestureAndNacks() = withScope { scope ->
+        org.junit.Assume.assumeTrue(androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("realtouch") == "true")
+        default()
+        val brain = Brain()
+        val session = Session(SessionConfig(brain.token, 1080, 2400, Mode.Drive, driveConsent = true), brain, Screen(s, null), Screen(s, null), Hands(s, null), yes, NoStore, scope)
+        runBlocking {
+            session.start()
+            waitFor("a frame", 15_000) { runBlocking { session.captureOnce() }.takeIf { it } }
+            val meta = brain.of("media.frame.meta").last()
+            val k = meta.getDouble("width") / 1080
+            // 0.6 s strokes over the fixture, one after the other, until a real touch cancels one.
+            val end = System.currentTimeMillis() + 60_000
+            var i = 0
+            while (brain.of("computer.input.nack").isEmpty() && System.currentTimeMillis() < end) {
+                brain.commands("drag ${(200 * k).toInt()} ${(600 * k).toInt()} ${(900 * k).toInt()} ${(700 * k).toInt()}", seq = meta.getLong("seq"), id = "d${i++}")
+                waitFor("an answer", 5_000) { (brain.of("computer.input.nack").size + brain.results().size).takeIf { it >= i } }
+            }
+        }
+        val nack = brain.of("computer.input.nack").firstOrNull()
+        assertTrue("no nack in ${brain.results().size} strokes", nack != null)
+        assertEquals("user-input", nack!!.getString("scope"))
+        Log.i(TAG, "verify: a real touch during a dispatched stroke gave onCancelled and $nack")
+    }
+
+    // ---- Dry-run and Guide change nothing ----------------------------------------------------
+
+    @Test fun dryRunAndGuideLeaveTheFixtureUnchanged() = withScope { scope ->
+        for (mode in listOf(Mode.DryRun, Mode.Guide)) {
+            val t = default()
+            val brain = Brain()
+            val sc = Screen(s, t)
+            val session = Session(SessionConfig(brain.token, 1080, 2400, mode, t.label), brain, sc, sc, Hands(s, t), yes, NoStore, scope)
+            runBlocking {
+                session.start()
+                waitFor("a frame", 15_000) { runBlocking { session.captureOnce() }.takeIf { it } }
+                val seq = brain.of("media.frame.meta").last().getLong("seq")
+                val tid = brain.of("ax.elements").last().getString("table")
+                brain.push("computer.commands", """{"cmds":[{"cmd_id":"a","line":"type #1 \"Jev\"","seq":$seq,"element":{"table":"$tid","n":1}},{"cmd_id":"b","line":"press #2","seq":$seq,"element":{"table":"$tid","n":2}},{"cmd_id":"c","line":"click 300 600","seq":$seq}]}""")
+                waitFor("three results", 10_000) { brain.results().takeIf { it.size == 3 } }
+                session.close()
+            }
+            // Dry-run answers each with its plan; Guide refuses each.
+            if (mode == Mode.DryRun) assertTrue("$mode: ${brain.results()}", brain.results().all { it.optBoolean("ok") && it.getJSONObject("observed").getString("via") == "dry-run" })
+            else assertTrue("$mode: ${brain.results()}", brain.results().none { it.optBoolean("ok") })
+            Thread.sleep(500)
+            assertFalse("$mode changed the fixture", shows("Results for"))
+            assertNull(query().value)
+        }
+    }
+
+    // ---- rules ---------------------------------------------------------------------------
+
+    @Test fun rule5_tapOnOwnWindowIsRefused() {
+        val t = default()
+        val r = Rect(100, 600, 700, 1000)
+        overlays += Device.addOverlay(s, r, 0xFF00FF00.toInt())
+        waitFor("overlay listed", 5_000) { s.readWindows()?.any { it.pkg == s.packageName }?.takeIf { it } }
+        refused("off_target_window") { act(Hands(s, null), Gesture.Tap(400.0, 800.0), Mode.Drive) }
+        refused("off_target_window") { act(Hands(s, t), Gesture.Tap(400.0, 800.0), Mode.Background) }
+        refused("off_target_window") { act(Hands(s, null), Gesture.Drag(400.0, 1500.0, 400.0, 400.0), Mode.Drive) }
+        // An own widget not yet in the window list: its rectangle alone keeps touches off it.
+        s.ownRects = listOf(Rect(0, 1500, 1080, 1700))
+        refused("off_target_window") { act(Hands(s, null), Gesture.Tap(400.0, 1600.0), Mode.Drive) }
+    }
+
+    @Test fun rule5_textIsNotTypedIntoOwnEditor() {
+        default()
+        lateinit var edit: EditText
+        Device.onMain {
+            edit = EditText(s).apply { hint = "own" }
+            val lp = WindowManager.LayoutParams(800, 200, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY, 0, android.graphics.PixelFormat.OPAQUE)
+                .apply { gravity = android.view.Gravity.TOP or android.view.Gravity.START; x = 100; y = 300 }
+            s.getSystemService(WindowManager::class.java).addView(edit, lp)
+        }
+        overlays += edit
+        Device.onMain { edit.requestFocus() }
+        waitFor("own editor focused", 5_000) { edit.hasFocus().takeIf { it } }
+        Thread.sleep(500)
+        val connected = runBlocking { kotlinx.coroutines.withContext(Dispatchers.Main) { s.inputMethod?.currentInputConnection != null } }
+        Log.i(TAG, "own overlay editor focused: input connection ${if (connected) "present" else "absent"}")
+        val h = Hands(s, null)
+        refused("off_target_window") { act(h, Gesture.TypeText("x"), Mode.Drive) }
+        refused("off_target_window") { act(h, Gesture.PressKey(Key.Return), Mode.Drive) }
+        refused("off_target_window") { act(h, Gesture.PressKey(Key.Delete), Mode.Drive) }
+        refused("off_target_window") { act(h, Gesture.PressKey(Key.Back), Mode.Drive) }
+        var text = "?"
+        Device.onMain { text = edit.text.toString() }
+        assertEquals("", text)
+    }
+
+    @Test fun rule10_tapOnCoverIsRefusedInThisAppScope() {
+        val t = default()
+        Device.start(COVER)
+        waitFor("cover over the fixture", 20_000) { s.readWindows()?.takeIf { ws -> ws.any { it.pkg == COVER } && ws.any { it.pkg == FIXTURE } } }
+        val h = Hands(s, t)
+        val x = COVER_RECT.exactCenterX().toDouble()
+        val y = COVER_RECT.exactCenterY().toDouble()
+        refused("off_target_window") { act(h, Gesture.Tap(x, y), Mode.Drive) }
+        refused("off_target_window") { act(h, Gesture.Tap(x, y), Mode.Background) }
+        refused("off_target_window") { act(h, Gesture.Drag(100.0, y, x, y), Mode.Drive) }
+        // An element line on a node of the cover (core's re-check aside): refused here too.
+        val coverNode = waitFor("cover nodes", 5_000) { Device.treeOf(s, Target(COVER, "Cover")).firstOrNull() }
+        refused("off_target_window") { runBlocking { Screen(s, t).act(coverNode, AxAction.Press, null) } }
+        // The cover's window has the focus: back is not the target's to press.
+        refused("off_target_window") { act(h, Gesture.PressKey(Key.Back), Mode.Drive) }
+    }
+
+    @Test fun rule10_keysAndTextGoOnlyToTheTargetsEditor() {
+        default()
+        val q = query()
+        act(Hands(s, null), Gesture.Tap(q.cx(), q.cy()), Mode.Drive)
+        val other = Hands(s, Target("some.other.app", "Other"))
+        refused("off_target_window") { act(other, Gesture.TypeText("x"), Mode.Background) }
+        refused("off_target_window") { act(other, Gesture.PressKey(Key.Return), Mode.Background) }
+        refused("off_target_window") { act(other, Gesture.PressKey(Key.Delete), Mode.Background) }
+        refused("off_target_window") { act(other, Gesture.PressKey(Key.Back), Mode.Background) }
+        assertNull(query().value)
+        // The fixture's own editor does take it (and with the keyboard hidden: see README).
+        assertEquals("ax-insert", act(Hands(s, fixtureT), Gesture.TypeText("ok"), Mode.Background))
+    }
+
+    @Test fun rule11_screenOffGivesNoFrameAndNoAction() {
+        val t = default()
+        val sc = Screen(s, t)
+        val q = query()
+        try {
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("screen off", 10_000) { (!s.getSystemService(PowerManager::class.java).isInteractive).takeIf { it } }
+            assertNull(runBlocking { sc.grab() })
+            refused("bad_command") { act(Hands(s, t), Gesture.Tap(q.cx(), q.cy()), Mode.Background) }
+            refused("bad_command") { act(Hands(s, null), Gesture.Tap(q.cx(), q.cy()), Mode.Drive) }
+            refused("bad_command") { act(Hands(s, t), Gesture.TypeText("x"), Mode.Background) }
+            refused("bad_command") { runBlocking { sc.act(q, AxAction.Insert, "x") } }
+            assertTrue(runCatching { runBlocking { sc.tree() } }.isFailure)
+        } finally {
+            awake()
+        }
+        assertNull(query().value)
+    }
+
+    // ---- end to end, with the embedded brain -----------------------------------------------
+
+    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun brainConfig(provider: String) = JSONObject()
+        .put("provider", provider).put("decider", "fake")
+        .put("data_dir", ctx.cacheDir.resolve("brain-test").path).toString()
+
+    private inner class Seen : Hooks {
+        val labels: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val says: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val states: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        override fun label(label: String, detail: String?) { labels += label }
+        override fun say(text: String) { says += text }
+        override fun task(update: TaskUpdated) { states += update.state }
+        override suspend fun consent(all: List<String>, new: List<String>) = true
+    }
+
+    private fun scripted(script: String, block: () -> Unit) {
+        if (!Python.isStarted()) Python.start(AndroidPlatform(ctx))
+        val file = ctx.cacheDir.resolve("fake-script.txt").apply { writeText(script) }
+        val env = Python.getInstance().getModule("os")["environ"]!!
+        env.callAttr("__setitem__", "FREEFALL_FAKE_SCRIPT_FILE", file.path)
+        try {
+            block()
+        } finally {
+            env.callAttr("pop", "FREEFALL_FAKE_SCRIPT_FILE", null)
+            file.delete()
+        }
+    }
+
+    @Test fun endToEndDryRunDemoChangesNothing() {
+        default()
+        val seen = Seen()
+        s.hooks = seen
+        s.brainConfig = brainConfig("fake:demo")
+        runBlocking { s.task("search for Jev", Mode.DryRun, thisApp = true) }
+        waitFor("task done", 30_000) { seen.states.takeIf { "done" in it } }
+        assertTrue("no say: ${seen.labels}", seen.says.isNotEmpty())
+        assertFalse(shows("Results for"))
+        assertNull(query().value)
+    }
+
+    @Test fun endToEndBackgroundScriptedFindsJev() = scripted("type #1 \"Jev\"\npress #2\n---\ndone \"found\"") {
+        default()
+        val seen = Seen()
+        s.hooks = seen
+        s.brainConfig = brainConfig("fake:script")
+        runBlocking { s.task("search for Jev", Mode.Background, thisApp = true) }
+        saw("Results for Jev", 30_000)
+        waitFor("task done", 30_000) { seen.states.takeIf { "done" in it } }.let {}
+    }
+
+    @Test fun endToEndStopDuringWait() = scripted("wait 4000\ntype #1 \"Jev\"\npress #2\n---\ndone \"found\"") {
+        default()
+        val seen = Seen()
+        s.hooks = seen
+        s.brainConfig = brainConfig("fake:script")
+        runBlocking {
+            s.task("search for Jev", Mode.Background, thisApp = true)
+            waitFor("working", 20_000) { seen.labels.takeIf { "Working" in it } }
+            delay(500)
+            s.stop()
+        }
+        waitFor("Paused", 10_000) { seen.labels.takeIf { "Paused" in it } }
+        Thread.sleep(5_000)
+        assertNull("a command acted after Stop", query().value)
+        assertFalse(shows("Results for"))
+    }
+
+    // ---- a scripted brain -----------------------------------------------------------------
+
+    private val yes = object : Hooks { override suspend fun consent(all: List<String>, new: List<String>) = true }
+
+    private object NoStore : ConsentStore {
+        override fun accepted(): Set<String>? = null
+        override fun remember(names: Set<String>) {}
+    }
+
+    private fun withScope(block: (CoroutineScope) -> Unit) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try { block(scope) } finally { scope.cancel() }
+    }
+
+    /** Plays the brain: answers session.create with a good proof, keeps what was sent, pushes commands. */
+    private class Brain(val token: String = "t".repeat(32)) : Transport {
+        private val ch = Channel<Incoming>(Channel.UNLIMITED)
+        override val incoming = ch
+        val texts: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        private var n = 0
+        override fun sendText(text: String): Boolean {
+            texts += text
+            val m = JSONObject(text)
+            if (m.getString("type") == "session.create") {
+                val proof = Owner.proof(token, OWNER_BRAIN_ROLE, m.getJSONObject("data").getString("owner_nonce"))
+                push("session.created", """{"session":"s1","brain":"freefall/0.2","provider":"fake:script","decider":"fake","stt":null,"owner_proof":"$proof"}""")
+            }
+            return true
+        }
+        override fun sendBinary(bytes: ByteArray) = true
+        override fun close(code: Int) { ch.close() }
+        fun push(type: String, data: String) { ch.trySend(Incoming.Text("""{"type":"$type","id":"b${++n}","session":"s1","ts":1.0,"data":$data}""")) }
+        fun commands(vararg lines: String, seq: Long, id: String = "c") = push("computer.commands", JSONObject().put("cmds", org.json.JSONArray(
+            lines.mapIndexed { i, l -> JSONObject().put("cmd_id", "$id$i").put("line", l).put("seq", seq) },
+        )).toString())
+        fun of(t: String) = texts.toList().map(::JSONObject).filter { it.getString("type") == t }.map { it.getJSONObject("data") }
+        fun results() = of("computer.command.results").flatMap { r -> r.getJSONArray("results").let { a -> (0 until a.length()).map(a::getJSONObject) } }
+    }
+}

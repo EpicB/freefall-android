@@ -46,7 +46,7 @@ sealed interface Gesture {
     data class LongPress(val x: Double, val y: Double) : Gesture
     data class DoubleTap(val x: Double, val y: Double) : Gesture
     data class Drag(val x1: Double, val y1: Double, val x2: Double, val y2: Double) : Gesture
-    /** `dx`, `dy` as the line gives them: positive dy scrolls the content down. */
+    /** `dx`, `dy` in screen pixels (the line's frame pixels, scaled): positive dy scrolls the content down. */
     data class Scroll(val x: Double, val y: Double, val dx: Int, val dy: Int) : Gesture
     data class TypeText(val text: String) : Gesture
     data class PressKey(val key: Key) : Gesture

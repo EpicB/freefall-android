@@ -273,6 +273,7 @@ class Screen(
     private fun displayRect(): Rect = service.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
 
     override suspend fun grab(): Frame? {
+        if (!service.screenUsable()) return null // rule 11
         val display = displayRect()
         val before = service.readWindows() ?: return null
         val scope = visibleScope(before, display, own, target?.pkg, service.ownRects)
@@ -354,6 +355,7 @@ class Screen(
 
     override suspend fun tree(): List<AxNode> {
         val t = target ?: return emptyList()
+        if (!service.screenUsable()) throw TreeUnreadable("screen off or locked") // rule 11
         val ws = service.readWindows() ?: throw TreeUnreadable("no window list")
         val ids = drawn
         return ws.filter { it.id in ids }.reversed().mapNotNull { w ->
@@ -362,8 +364,8 @@ class Screen(
         }
     }
 
-    // ponytail: element actions come with Phase 5 (executor and re-check).
-    override suspend fun act(node: AxNode, action: AxAction, text: String?): String = throw DeviceError("bad_command: acting comes in a later version")
+    /** Element lines, after `:core`'s re-check (Acting.kt). */
+    override suspend fun act(node: AxNode, action: AxAction, text: String?): String = service.act(target, node, action, text)
 
     private fun drawClipped(canvas: Canvas, shot: Bitmap, left: Int, top: Int, clip: Region) {
         canvas.save()
