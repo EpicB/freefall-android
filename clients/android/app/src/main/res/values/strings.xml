@@ -1,1 +1,7 @@
-<resources><string name="app_name">Freefall</string></resources>
+<resources>
+    <string name="app_name">Freefall</string>
+    <!-- Shown by Android in its accessibility settings. -->
+    <string name="service_label">Freefall</string>
+    <string name="service_summary">Reads the screen and acts for you while a task you gave runs</string>
+    <string name="service_description">While a task you gave Freefall runs, it reads the screen and the text of apps, takes screenshots, and sends them to the model service you chose in Freefall. It also taps, swipes and types in other apps for you. Password fields are blacked out of screenshots and never read. When no task runs, nothing is captured or sent.</string>
+</resources>

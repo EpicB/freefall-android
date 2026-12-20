@@ -65,7 +65,37 @@ Notes for later phases:
   text itself and sends no audio, so `session.created` names no speech service and the consent
   lists none. Keep it that way when phase 7 adds the settings.
 - Rule tests so far are named `rule1_`, `rule2_`, `rule3_`, `rule6_`, `rule7_` and `rule8_` in
-  `SessionTest` and `RealBrainTest`. Rules 4, 5, 9, 10 and 11 get theirs in the device phases.
+  `SessionTest` and `RealBrainTest`. Rules 4, 5, 9, 10 and 11 get theirs in the device phases (phase 4: `rule3_`, `rule4_`, `rule5_`, `rule10_` in `SeeingTest`).
+
+## Seeing (phase 4)
+
+- `FreefallService.kt`: the accessibility service. It does nothing by itself; `screenshots` counts every screenshot it asks for.
+- `Seeing.kt`: `visibleScope` (what the model may see and, in phase 5, touch), `frontTarget`,
+  `readTree`, and `Screen(service, target)`, which implements `Capture` and `Accessibility`
+  (`target` null is Whole phone scope).
+- `Tuning.kt`: every size and timing.
+- `:fixture` has a `cover` build type (`freefall.fixture.cover`, label "Cover"): the same activity
+  as a floating 480x700 window, another package and uid, for covering the fixture. Extras: `secure`
+  (FLAG_SECURE) and `hidden_password` (a password field marked not important for accessibility).
+  The connected test tasks install both fixture builds first.
+
+Notes for phases 5 and 6:
+- Reach the service as `FreefallService.connected.value` (null until the system has connected it).
+- `service.runCaptures { session.captureOnce() }` from one coroutine while a task runs; cancel it
+  when the task ends. It calls at once, after events (debounced), and at least once a second, never
+  two starts closer than 400 ms. A second concurrent caller gets `IllegalStateException`. Nothing
+  else takes screenshots.
+- Own widgets (bubble, pill, Stop): set `service.ownRects` (screen pixels) as they appear and move,
+  before their windows show; windows of this app's package are cut out anyway.
+- `Screen.grab()` null means: no frame this time. The scope is empty (no target window on screen,
+  the case to tell the user to open the app), the window list or a tree could not be read, the
+  screen changed while it was read, a screenshot timed out, or the platform still said "too soon".
+  A target window whose screenshot is refused for another reason (secure) stays black, and the frame
+  says so in `windows`.
+- `grab()` and `tree()` are called from the session's dispatcher only, never at the same time.
+  `tree()` walks the windows the last frame drew. `act()` throws `DeviceError` until phase 5.
+- The target: call `service.frontTarget()` when the task is given (the overlay is this app's and
+  is skipped) and keep it for the task.
 
 ## Test emulator
 
@@ -180,6 +210,39 @@ more try and says so in its summary. A failure on both tries is a real one.
 On x86_64 `libjpeg_chaquopy.so` is 4 KB too, and `PIL._imaging` needs it, so the brain would not
 start on an emulator image with 16 KB pages; phones are arm64. Wheels were not rebuilt.
 
+### Seeing (phase 4, emulator-5584, Android 16)
+
+- **Window list.** With the fixture in front: the status bar (`com.android.systemui`, type 3,
+  0,0-1080,136) and the fixture. No navigation bar window is listed (gesture navigation: its handle
+  is drawn but not listed). Every root was readable. A touch-modal dialog of another app removes
+  the window below it from the list: the cover is not touch-modal for that reason.
+- **Screenshot rate limit** (*measured*, not one per service): per display and per window. Two
+  display shots fail with `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT` (3) at 0, 200 and 300 ms
+  apart and succeed at 340 and 400 ms. The same window twice at once fails; two different windows,
+  or a window and the display, at once both succeed. A two-window frame costs no extra wait.
+  `Screen` spaces calls per display and per window by 350 ms and tries "too soon" once more.
+- **Screenshot cost.** Display 15-94 ms, a full-screen window 16-23 ms, the status bar 2-3 ms.
+- **grab()**: about 30 ms in either scope (fixture). JPEG at 576x1280, quality 70: fixture 11.3 KB
+  (This app) and 12.3 KB (Whole phone); Settings 49.2 KB and 49.6 KB.
+- **Tree walk.** Fixture 8 nodes, under 1 ms; Settings 143 nodes, 1-2 ms (14-17 ms the first time).
+  Without `flagIncludeNotImportantViews` 5 and 73 nodes, about as fast. The flag stays on: a
+  password field marked not important for accessibility is found only with it. Not-important nodes
+  get no role, so the table lists what TalkBack would.
+- **Floating windows.** `takeScreenshotOfWindow` of a dialog includes its surface insets (shadow):
+  648x868 for a 480x700 window, the same on each side. The picture is placed by that margin; any
+  other size mismatch leaves the window black.
+- **FLAG_SECURE** (*verify*): `takeScreenshotOfWindow` fails with `ERROR_TAKE_SCREENSHOT_SECURE_WINDOW`
+  (6). The display screenshot is black where the secure window is; the status bar and gesture
+  handle are drawn on top of it as usual. No secure pixels showed either way.
+- **Overlay** (*verify*): `takeScreenshotOfWindow` works on another app's window, and its picture
+  does not contain this app's `TYPE_ACCESSIBILITY_OVERLAY` window. The display screenshot does
+  contain the overlay. The overlay is listed (type 4, this app's package). A window placed at y lands
+  136 px lower (below the status bar); tests use the listed bounds.
+- **Known limits.** Windows that take no touches (toasts, other apps' overlays) are not listed: in
+  Whole phone scope their pixels are in the display shot; in This app scope they are not drawn.
+  A password field the app does not mark `isPassword` is not masked. `dialog` is not detected
+  (always absent). A target window that moves between the two window reads gives no frame that time.
+
 ### Commands
 
 ```bash
@@ -190,5 +253,7 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The connected tasks uninstall the app afterwards. `EmbeddedBrainTest` takes about 1 s on the
+`SeeingTest` (14 tests, about 30 s) turns the service on in its setup through the instrumentation
+shell and puts both settings back afterwards. Its `measure` test logs the grab timings with the
+tag `FFTEST`. The connected tasks uninstall the app afterwards. `EmbeddedBrainTest` takes about 1 s on the
 emulator once installed; the first build downloads the wheels (about a minute).

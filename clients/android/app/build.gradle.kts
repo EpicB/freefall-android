@@ -26,6 +26,8 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+    // am instrument --no-window-animation: frames settle sooner.
+    testOptions { animationsDisabled = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -62,8 +64,13 @@ tasks.matching { it.name.startsWith("merge") && it.name.endsWith("PythonSources"
 dependencies {
     implementation(project(":core"))
     implementation("com.google.android.material:material:1.13.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
 
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("com.squareup.okhttp3:okhttp:5.3.2")
 }
+
+// The device tests need both fixture apps (README, "Seeing"). AGP installs on ANDROID_SERIAL only.
+tasks.matching { it.name.startsWith("connected") && it.name.endsWith("AndroidTest") }
+    .configureEach { dependsOn(":fixture:installDebug", ":fixture:installCover") }

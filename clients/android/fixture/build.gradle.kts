@@ -12,6 +12,18 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1"
+        manifestPlaceholders["fixtureTheme"] = "@style/Theme.Material3.DayNight"
+        resValue("string", "fixture_label", "Fixture")
+    }
+    buildTypes {
+        // A second app from the same code (another package and uid): a small floating window in
+        // another colour, shown over part of the fixture by the rule 10 tests.
+        create("cover") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".cover"
+            manifestPlaceholders["fixtureTheme"] = "@android:style/Theme.Material.Light.Dialog.NoActionBar"
+            resValue("string", "fixture_label", "Cover")
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

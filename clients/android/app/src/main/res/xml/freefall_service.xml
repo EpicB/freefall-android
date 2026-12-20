@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- notificationTimeout is set again from Tuning.EVENT_DEBOUNCE_MS when the service connects. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:summary="@string/service_summary"
+    android:description="@string/service_description"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagInputMethodEditor|flagRequestFilterKeyEvents|flagReportViewIds|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="true"
+    android:canPerformGestures="true"
+    android:canRequestFilterKeyEvents="true"
+    android:isAccessibilityTool="false"
+    android:notificationTimeout="100" />
