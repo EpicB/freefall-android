@@ -255,6 +255,9 @@ def match(
         # only this copy: the text that gets typed must stay as it was sent.
         m = _SHORTCUT.match(unicodedata.normalize("NFC", low).lstrip("¡¿").strip())
         if m and m.lastgroup:
+            if resolve_platform(platform) == "android":
+                # A phone has one shortcut: Back, which works in every app. The rest go to the model.
+                return Intent("press", keys=("back",)) if m.lastgroup == "back" else None
             if m.lastgroup in BROWSER_ONLY and not is_browser(app):
                 # Not here, and not as anything else either: "open the find
                 # bar" must not become `open "find bar"`.
@@ -329,11 +332,15 @@ def match(
 
     m = _TAB.match(low)
     if m:
+        if resolve_platform(platform) == "android":
+            return None  # no tab key chord on a phone
         keys = ("control", "tab") if m.group(1) == "next" else ("control", "shift", "tab")
         return Intent("press", keys=keys)
 
     m = _ZOOM.match(low)
     if m:
+        if resolve_platform(platform) == "android":
+            return None  # no zoom key chord on a phone
         shortcut = "cmd" if resolve_platform(platform) == "macos" else "control"  # ctrl on Windows and Linux
         return Intent("press", keys=(shortcut, "=") if m.group(1) == "in" else (shortcut, "-"))
 

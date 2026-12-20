@@ -123,6 +123,7 @@ ALIASES: dict[str, str] = {
     "ret": "return",
     "↩": "return",
     "esc": "escape",
+    "back": "escape",  # Android: Back (the Android client maps escape and back to it)
     "backspace": "delete",
     "bksp": "delete",
     "del": "forwarddelete",

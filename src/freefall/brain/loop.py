@@ -279,6 +279,8 @@ GLOBAL_COMBOS = {
         {"option", "shift", "tab"},
         {"option", "f2"},
     ],
+    # Home is the one key that leaves the app in front; Back stays in it.
+    "android": [{"home"}],
 }
 
 
@@ -729,7 +731,7 @@ class Brain:
                     self._finish_timing(timing)
                     return
                 self.confirmed.append(f"{cmd.as_written} (refused: background mode)")
-                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) == "macos"
+                can_open = self.cfg.app_client and resolve_platform(self.cfg.platform) in ("macos", "android")
                 how = (
                     'To launch or switch to an app write open "App Name".'
                     if can_open

@@ -20,6 +20,7 @@ pub enum Platform {
     Macos,
     Windows,
     Linux,
+    Android,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]

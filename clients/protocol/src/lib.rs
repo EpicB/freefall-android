@@ -139,8 +139,9 @@ impl Mode {
 }
 
 /// `platform` in session.create: which keyboard the planner writes for
-/// (ctrl shortcuts on Windows and Linux, cmd on macOS).
-pub const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
+/// (ctrl shortcuts on Windows and Linux, cmd on macOS; android: a phone,
+/// touch plus back, home, return and delete).
+pub const PLATFORMS: [&str; 4] = ["macos", "windows", "linux", "android"];
 
 /// The platform a client binary declares, from its name: "freefall-windows/…"
 /// is windows, "freefall-linux/…" linux. Other names (tests) declare none and
@@ -190,7 +191,7 @@ pub struct SessionCreate {
     pub capabilities: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drive_consent: Option<bool>,
-    /// macos, windows or linux; absent: the brain assumes its own OS.
+    /// macos, windows, linux or android; absent: the brain assumes its own OS.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
     /// The owner proof of a client whose launcher started the brain: a

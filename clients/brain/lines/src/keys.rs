@@ -116,6 +116,7 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("ret", "return"),
     ("↩", "return"),
     ("esc", "escape"),
+    ("back", "escape"),
     ("backspace", "delete"),
     ("bksp", "delete"),
     ("del", "forwarddelete"),

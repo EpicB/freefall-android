@@ -147,12 +147,12 @@
         "drive_consent": {"type": "boolean"},
         "capture": {"enum": ["screen", "app"]},
         "confirmations": {"type": "boolean"},
-        "platform": {"enum": ["macos", "windows", "linux"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."},
+        "platform": {"enum": ["macos", "windows", "linux", "android"], "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos; android: touch, with back, home, return and delete as the only keys. Absent: the brain assumes its own OS."},
         "app_notes": {"type": "boolean"},
         "owner_nonce": {"type": "string", "pattern": "^[A-Za-z0-9]{32,128}$", "description": "Fresh per session, from the app that started the brain only."},
         "owner_proof": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "hex HMAC-SHA256(owner token, \"freefall owner app\\n\" + owner_nonce). The token itself is never sent."}
       },
-      "examples": [{"client": "Freefall.app/0.3", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}]
+      "examples": [{"client": "Freefall.app/0.3", "displays": [{"id": 1, "width_pt": 1512, "height_pt": 982, "scale": 2, "origin": [0, 0]}], "modes": ["dry-run"], "mode": "dry-run", "input_backend": "dry-run", "capabilities": ["ax.query", "ax.elements", "live", "voice.out"]}, {"client": "freefall-android/0.1", "platform": "android", "displays": [{"id": 0, "width_pt": 1080, "height_pt": 2400, "scale": 1, "origin": [0, 0]}], "modes": ["dry-run", "background"], "mode": "background", "input_backend": "accessibility", "capabilities": ["ax.query", "ax.elements"], "target_app": "Settings", "capture": "app"}]
     },
     "Display": {
       "x-swift": "DisplayInfo", "x-direction": "client-to-brain",
