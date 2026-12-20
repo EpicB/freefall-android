@@ -243,21 +243,21 @@ class FreefallService : AccessibilityService() {
      * cancelled (the user backs out of the consent question) leaves no session open. A text the brain refuses, such as one given while a task runs, comes
      * back through [Hooks.error] and leaves the running task as it is.
      */
-    suspend fun task(text: String, mode: Mode = Mode.DryRun, thisApp: Boolean = false, driveConsent: Boolean = false): Unit = lock.withLock {
+    suspend fun task(text: String, mode: Mode = Mode.DryRun, thisApp: Boolean = false, driveConsent: Boolean = false, spoken: Boolean = false): Unit = lock.withLock {
         alive()
         // Rule 7: Stop shows while the task runs, in every mode, and an acting mode needs it.
         val release = overlay?.claimStop()
         if (release == null && (mode == Mode.Background || mode == Mode.Drive)) throw IllegalStateException("the Stop button cannot be shown, so $mode is off")
         var handed = false
         try {
-            handed = begin(text, mode, thisApp, driveConsent, release ?: {})
+            handed = begin(text, mode, thisApp, driveConsent, spoken, release ?: {})
         } finally {
             if (!handed) release?.invoke()
         }
     }
 
     /** [task] with its Stop claim; true once the claim went to the task's frame loop, which releases it when it ends. */
-    private suspend fun begin(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, release: () -> Unit): Boolean {
+    private suspend fun begin(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, spoken: Boolean, release: () -> Unit): Boolean {
         val target = if (thisApp) frontTarget() ?: throw IllegalStateException("no app in front to limit the task to") else null
         val b = startedBrain()
         alive()
@@ -303,7 +303,7 @@ class FreefallService : AccessibilityService() {
             // null: no reaction yet to this text. A busy brain stays busy: it refuses the text, and it
             // sends a label only when the label changes, so none would follow.
             o.watch.busy.compareAndSet(false, null)
-            o.session.sendText(text)
+            o.session.sendText(text, spoken)
             sent.complete(Unit)
         } finally {
             if (!sent.isCompleted) frames.cancel() // no text went out: no frames either
@@ -319,6 +319,17 @@ class FreefallService : AccessibilityService() {
             val quiet = if (seen == null) Tuning.NO_REACTION_MS else Tuning.IDLE_GRACE_MS
             withTimeoutOrNull(quiet) { w.busy.first { it != seen }; Unit } ?: return
         }
+    }
+
+    /**
+     * Phase 8: speech while a task runs goes to that task's session whatever the defaults are, so a
+     * spoken "stop" reaches the brain (which stops the task). False when no task runs, or the user
+     * stopped it: sending would undo Stop (`Session.sendText` clears it), so then the text is a new task.
+     */
+    internal suspend fun toRunningTask(text: String): Boolean = lock.withLock {
+        val o = open?.takeIf { captures?.isActive == true && !it.watch.ended && !it.session.stopped } ?: return@withLock false
+        o.session.sendText(text, spoken = true)
+        true
     }
 
     /** The user's Stop: no later command acts. */

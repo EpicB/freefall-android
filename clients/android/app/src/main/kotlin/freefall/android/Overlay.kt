@@ -1,6 +1,11 @@
 package freefall.android
 
+import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -41,7 +46,9 @@ import freefall.core.Gesture
 import freefall.core.Hooks
 import freefall.core.Ink
 import freefall.core.Mode
+import freefall.core.Recogniser
 import freefall.core.TaskUpdated
+import freefall.core.VoiceOff
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -289,6 +296,8 @@ class Overlay(
         render()
         scope.launch { for (m in inks) draw(m) }
         scope.launch { recheck() }
+        // Rule 11: listening under way ends when the screen goes off.
+        service.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
     }
 
     /** Main thread (onDestroy, or a test replacing this overlay): every window down, every pending task() cancelled. */
@@ -303,6 +312,8 @@ class Overlay(
         box = null; pill = null; question = null
         asking?.complete(false)
         publish()
+        runCatching { service.unregisterReceiver(screenOff) }
+        speaker?.close(); speaker = null
     }
 
     // ---- the bubble and Stop: one window ------------------------------------------------------
@@ -324,6 +335,9 @@ class Overlay(
             info.minimumWidth = dp(Tuning.TOUCH_DP); info.minimumHeight = dp(Tuning.TOUCH_DP)
             info.isClickable = true
             info.setOnClickListener { if (box == null) openBox() else closeBox() }  // openBox does nothing while Stop shows
+            // The long-click action (TalkBack, Switch Access) listens until the end of speech. A real touch never
+            // gets here: Drag takes every touch, and a held one listens until it is let go.
+            info.setOnLongClickListener { listen(held = false); true }
             info.setOnTouchListener(Drag())
             root.addView(info)
             root.addView(stop, spaced())
@@ -350,10 +364,10 @@ class Overlay(
     /** Main thread: the window as the state, the claims and [bubbleOn] want it. Throws nothing. */
     private fun render() {
         val b = bubble
-        b.title.text = state.name
+        b.title.text = if (hearing) "Listening" else state.name
         b.step.text = step.orEmpty(); b.step.visibility = if (step.isNullOrEmpty()) View.GONE else View.VISIBLE
         b.caption.text = caption.orEmpty(); b.caption.visibility = if (caption.isNullOrEmpty()) View.GONE else View.VISIBLE
-        b.info.contentDescription = listOfNotNull("Freefall: ${state.name}", step, caption, "Tap to give a task").joinToString(". ")
+        b.info.contentDescription = listOfNotNull("Freefall: ${b.title.text}", step, caption, "Tap to give a task, hold to talk").joinToString(". ")
         b.info.visibility = if (bubbleOn) View.VISIBLE else View.GONE
         b.stop.visibility = if (claims > 0) View.VISIBLE else View.GONE
         stopShowing = claims > 0
@@ -380,23 +394,97 @@ class Overlay(
         move(b.root, if (atRight) d.width() else s.lp.x, s.lp.y)
     }
 
-    /** Drags the bubble's window; a touch that does not move is a click. */
+    /**
+     * Drags the bubble's window; a touch that does not move is a click, and one held still for
+     * [Tuning.HOLD_MS] talks (Phase 8): listening until it is let go.
+     */
     private inner class Drag : View.OnTouchListener {
         private val slop = ViewConfiguration.get(service).scaledTouchSlop
         private var x0 = 0f; private var y0 = 0f; private var lx = 0; private var ly = 0; private var dragging = false
+        private var long = false
+        private val hold = Runnable { long = true; listen(held = true) }
         override fun onTouch(view: View, e: MotionEvent): Boolean {
             val s = shown[bubble.root] ?: return false
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; lx = s.lp.x; ly = s.lp.y; dragging = false }
+                MotionEvent.ACTION_DOWN -> {
+                    x0 = e.rawX; y0 = e.rawY; lx = s.lp.x; ly = s.lp.y; dragging = false; long = false
+                    main.postDelayed(hold, Tuning.HOLD_MS)
+                }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - x0; val dy = e.rawY - y0
-                    if (!dragging && dx * dx + dy * dy > slop * slop) dragging = true
+                    if (!dragging && !long && dx * dx + dy * dy > slop * slop) { dragging = true; main.removeCallbacks(hold) }
                     if (dragging) move(bubble.root, lx + dx.roundToInt(), ly + dy.roundToInt())
                 }
-                MotionEvent.ACTION_UP -> if (!dragging) view.performClick()
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(hold)
+                    if (long) letGo?.complete(Unit) else if (!dragging && e.actionMasked == MotionEvent.ACTION_UP) view.performClick()
+                }
             }
             return true
         }
+    }
+
+    // ---- voice (Phase 8) ----------------------------------------------------------------------
+
+    /** Speech to text; tests hand in a fake. main */
+    internal var recogniser: Recogniser = AndroidRecogniser(service)
+    /** Speaks `say` lines while the user has Speak replies on; made at the first one. Tests hand in a fake. main */
+    internal var speaker: Speaker? = null
+    /** The microphone is allowed. Tests replace it: taking the permission away ends the app's process, the test's too. */
+    internal var micAllowed: () -> Boolean = { service.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
+    /** The recogniser is open now. main */
+    internal var hearing = false; private set
+    /** Completed when the user lets go of a hold. main */
+    private var letGo: CompletableDeferred<Unit>? = null
+    @Volatile private var listening: Job? = null
+
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { listening?.cancel() }
+    }
+
+    /**
+     * Main thread: opens the recogniser for a hold (`held`: until [letGo] completes) or for the long-click
+     * action (until the end of speech). What is heard is shown, then goes to the running task, or else
+     * starts one with the stored defaults, as the box's Go does. False when nothing listens.
+     */
+    internal fun listen(held: Boolean): Boolean {
+        if (closed || hearing) return false
+        // Speech answers no question (rules 6 and 3), and the box is for typing: while one is up a hold does nothing.
+        if (pill != null || question != null || box != null) return false
+        speaker?.silence()
+        // Rule 11: never while the phone is locked or the screen is off.
+        if (!service.screenUsable()) return false
+        val off = when {
+            !recogniser.available() -> AndroidRecogniser.NO_RECOGNISER
+            !micAllowed() -> AndroidRecogniser.NO_MIC
+            else -> null
+        }
+        if (off != null) { caption = off; render(); return false }
+        val enough = CompletableDeferred<Unit>()
+        if (held) letGo = enough
+        hearing = true
+        caption = null
+        render()
+        val ear = recogniser
+        listening = scope.launch {
+            val text = try {
+                ear.listen(enough).trim()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ui { caption = (e as? VoiceOff)?.message ?: "Listening failed."; render() }
+                null
+            } finally {
+                ui { hearing = false; if (letGo === enough) letGo = null; render() }
+            }
+            if (text == null) return@launch
+            ui { caption = text.ifEmpty { NOTHING_HEARD }; render() }
+            if (text.isEmpty()) return@launch
+            if (service.toRunningTask(text)) return@launch
+            val s = Settings(service)
+            give(text, s.mode, s.thisApp, spoken = true)
+        }
+        return true
     }
 
     // ---- Stop (rule 7) ------------------------------------------------------------------------
@@ -433,6 +521,8 @@ class Overlay(
         // would wait for it. No is the answer, at once (rule 7).
         stopPressed = true
         asking?.complete(false)
+        listening?.cancel() // the microphone closes (Phase 8)
+        speaker?.silence()
         pending.forEach { it.cancel() }
         scope.launch { service.stop() }
     }
@@ -546,7 +636,7 @@ class Overlay(
      * Gives a task off the main thread, once the box and the keyboard are down. A refusal (no
      * consent, no Stop, no app in front) shows as an error.
      */
-    internal fun give(text: String, mode: Mode, thisApp: Boolean): Job {
+    internal fun give(text: String, mode: Mode, thisApp: Boolean, spoken: Boolean = false): Job {
         val j = scope.launch {
             try {
                 withTimeoutOrNull(Tuning.KEYBOARD_GONE_MS) {
@@ -555,7 +645,7 @@ class Overlay(
                 // Drive touches the screen for the user: only with their consent, given in the app.
                 if (mode == Mode.Drive && !service.driveConsent) throw IllegalStateException(DRIVE_OFF)
                 // Background acts only inside one app, whoever asks.
-                service.task(text, mode, thisApp || mode == Mode.Background, service.driveConsent)
+                service.task(text, mode, thisApp || mode == Mode.Background, service.driveConsent, spoken)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -758,7 +848,12 @@ class Overlay(
         render()
     }
 
-    override fun say(text: String) = ui { caption = text; render() }
+    override fun say(text: String) = ui {
+        caption = text
+        render()
+        // Phase 8: spoken too when the user turned it on, and never after Stop (rule 7).
+        if (!stopPressed && Settings(service).speakReplies) (speaker ?: AndroidSpeaker(service).also { speaker = it }).speak(text)
+    }
 
     override fun task(update: TaskUpdated) = ui {
         if (update.state == "done" && !failed) state = State.Done
@@ -961,6 +1056,7 @@ class Overlay(
     companion object {
         private const val TAG = "Freefall"
         internal const val DRIVE_OFF = "Drive is off. Turn it on in the Freefall app, under Drive."
+        internal const val NOTHING_HEARD = "Nothing heard."
         private const val PANEL = 0xEE202124.toInt()
         private const val GO = 0xFF1A73E8.toInt()
         private const val GREY = 0xFF5F6368.toInt()

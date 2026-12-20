@@ -52,6 +52,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("drive", false)
         set(v) { prefs.edit().putBoolean("drive", v).apply() }
 
+    /** Phase 8: each `say` line is spoken aloud too. Off until the user turns it on. */
+    var speakReplies: Boolean
+        get() = prefs.getBoolean("speakReplies", false)
+        set(v) { prefs.edit().putBoolean("speakReplies", v).apply() }
+
     /** The companies the user allowed to receive the screen (rule 3); null before the first yes. */
     val consent: ConsentStore = object : ConsentStore {
         override fun accepted(): Set<String>? = if (prefs.getBoolean("consentGiven", false)) prefs.getStringSet("consent", null).orEmpty().toSet() else null

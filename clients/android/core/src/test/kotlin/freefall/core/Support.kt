@@ -153,3 +153,10 @@ class MemoryStore(var names: Set<String>? = null) : ConsentStore {
     override fun accepted() = names
     override fun remember(names: Set<String>) { this.names = names }
 }
+
+/** Phase 8: hears the lines given, one per listen, once the user lets go; no microphone. */
+class FakeRecogniser(vararg lines: String) : Recogniser {
+    private val left = ArrayDeque(lines.toList())
+    override fun available() = true
+    override suspend fun listen(enough: kotlinx.coroutines.Deferred<Unit>): String { enough.await(); return left.removeFirst() }
+}

@@ -1,9 +1,13 @@
 package freefall.android
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Bundle
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
 import android.text.InputType
 import android.util.TypedValue
 import android.view.View
@@ -47,6 +51,11 @@ class MainActivity : Activity() {
     internal var saveKey: Button? = null; private set
     internal var removeKey: Button? = null; private set
     internal var driveSwitch: Switch? = null; private set
+    internal var micState: TextView? = null; private set
+    internal var askMic: Button? = null; private set
+    internal var recognition: TextView? = null; private set
+    internal var speakSwitch: Switch? = null; private set
+    internal var voiceNote: TextView? = null; private set
     internal val providers = mutableMapOf<String, RadioButton>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,6 +121,10 @@ class MainActivity : Activity() {
         addView(text("• It sends them to the model provider you pick in this app, and only while a task you gave runs. Password fields are blacked out."))
         addView(text("• In the Background and Drive modes it taps and types for you. Dry-run and Guide only show what it would do."))
         addView(text("Before the first picture goes to a company, Freefall asks you. Stop, or Volume Down twice, ends a task."))
+        addView(heading("Voice"))
+        addView(text("• Holding the bubble uses the microphone, and only while you hold it."))
+        addView(text("• Android's on-device speech recognition turns your speech into text on the phone. That text is your task."))
+        addView(text("• Freefall sends no audio anywhere."))
         agree = button("Agree") {
             settings.disclosureAccepted = true
             FreefallService.connected.value?.overlay?.showBubble(true)
@@ -190,10 +203,58 @@ class MainActivity : Activity() {
                 setOnCheckedChangeListener { _, on -> settings.driveConsent = on; FreefallService.connected.value?.driveConsent = on }
             }
             addView(driveSwitch)
+
+            addView(heading("Voice"))
+            addView(text("Hold the bubble to say a task; let go when you are done. Android's on-device speech recognition makes it text on the phone. Freefall sends no audio anywhere.", 14f))
+            micState = text("", 14f).also(::addView)
+            askMic = button("Allow the microphone") { requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MIC_REQUEST) }.also(::addView)
+            recognition = text(if (SpeechRecognizer.isOnDeviceRecognitionAvailable(this@MainActivity)) "This phone has on-device speech recognition."
+                else "This phone has no on-device speech recognition, so voice is off.", 14f).also(::addView)
+            speakSwitch = Switch(this@MainActivity).apply {
+                text = "Speak replies"; minHeight = dp(Tuning.TOUCH_DP)
+                isChecked = settings.speakReplies
+                setOnCheckedChangeListener { _, on -> if (on) checkVoice() else settings.speakReplies = false }
+            }
+            addView(speakSwitch)
+            voiceNote = text("", 14f).also(::addView)
+            showMic()
         }
         scope.launch {
             FreefallService.connected.collect { s ->
                 status?.text = if (s != null) "Freefall's service is on." else "Freefall's service is off. Turn it on to give tasks."
+            }
+        }
+    }
+
+    private fun showMic() {
+        val allowed = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        micState?.text = if (allowed) "The microphone is allowed." else "The microphone is not allowed, so holding the bubble does nothing."
+        askMic?.visibility = if (allowed) View.GONE else View.VISIBLE
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        showMic()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        showMic() // allowed or taken away in the system's settings meanwhile
+    }
+
+    /**
+     * Speak replies goes on only with an installed voice that needs no network (rule 3): with none, the switch goes
+     * back off and says so. The engine is asked only here, when the user turns the switch on.
+     */
+    private fun checkVoice() {
+        var tts: TextToSpeech? = null
+        tts = TextToSpeech(applicationContext) { status ->
+            val ok = status == TextToSpeech.SUCCESS && offlineVoice(tts?.voices, java.util.Locale.getDefault()) != null
+            tts?.shutdown()
+            runOnUiThread {
+                settings.speakReplies = ok
+                if (!ok) speakSwitch?.isChecked = false
+                voiceNote?.text = if (ok) "" else "This phone has no installed voice for its language that works offline, so spoken replies are off."
             }
         }
     }
@@ -249,4 +310,6 @@ class MainActivity : Activity() {
     }
 
     private var replacing = false
+
+    private companion object { const val MIC_REQUEST = 1 }
 }

@@ -1,0 +1,451 @@
+package freefall.android
+
+import android.graphics.Rect
+import android.os.PowerManager
+import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
+import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.chaquo.python.Python
+import com.chaquo.python.android.AndroidPlatform
+import freefall.android.Device.FIXTURE
+import freefall.android.Device.shell
+import freefall.android.Device.waitFor
+import freefall.core.AxNode
+import freefall.core.Hooks
+import freefall.core.Mode
+import freefall.core.Recogniser
+import java.util.Collections
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import org.junit.After
+import org.junit.AfterClass
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Phase 8 on the emulator: hold to talk with a fake recogniser, spoken replies with a fake speaker. No real audio. */
+@RunWith(AndroidJUnit4::class)
+class VoiceTest {
+    private lateinit var s: FreefallService
+    private val ov get() = s.overlay!!
+    private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+    private lateinit var realMic: () -> Boolean
+
+    companion object {
+        @JvmStatic @AfterClass fun restore() = Device.restoreSettings()
+    }
+
+    /** The test's recogniser: hears `lines`, one per listen, when let go (or after `endMs` without a hold, as the end of speech). */
+    private class Ear(vararg lines: String, val on: Boolean = true, val endMs: Long = 1_000) : Recogniser {
+        private val left = ArrayDeque(lines.toList())
+        val opened = AtomicInteger()
+        val open = AtomicBoolean()
+        val cancelled = AtomicBoolean()
+        override fun available() = on
+        override suspend fun listen(enough: Deferred<Unit>): String {
+            opened.incrementAndGet(); open.set(true)
+            try {
+                withTimeoutOrNull(endMs) { enough.await() }
+                return left.removeFirstOrNull().orEmpty()
+            } catch (e: CancellationException) {
+                cancelled.set(true); throw e
+            } finally {
+                open.set(false)
+            }
+        }
+    }
+
+    /** The test's speaker: keeps what it was given. */
+    private class Mouth : Speaker {
+        val said: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val silenced = AtomicInteger()
+        override fun speak(text: String) { said += text }
+        override fun silence() { silenced.incrementAndGet() }
+        override fun close() {}
+    }
+
+    private val mouth = Mouth()
+
+    @Before fun setUp() {
+        s = Device.service()
+        Device.clearAppData(ctx)
+        shell("pm grant freefall.android android.permission.RECORD_AUDIO")
+        Device.onMain { ov.showBubble(true) }
+        runBlocking { ov.claimStop() }?.invoke() // an earlier test's Stop is not this test's
+        realMic = ov.micAllowed
+        Device.onMain { ov.speaker = mouth }
+        s.hooks = Yes()
+    }
+
+    @After fun tearDown() {
+        runBlocking { s.shutdown() }
+        s.brainConfig = "{}"
+        s.hooks = ov
+        Device.onMain { ov.recogniser = AndroidRecogniser(s); ov.speaker = null; ov.micAllowed = realMic }
+        Device.clearAppData(ctx)
+        Device.home()
+    }
+
+    // ---- helpers --------------------------------------------------------------------------
+
+    private fun <T> main(get: () -> T): T { var v: Any? = null; Device.onMain { v = get() }; @Suppress("UNCHECKED_CAST") return v as T }
+    private fun onScreen(v: View): Rect = main { IntArray(2).also(v::getLocationOnScreen).let { Rect(it[0], it[1], it[0] + v.width, it[1] + v.height) } }
+    private fun tap(v: View) = onScreen(v).let { shell("input tap ${it.centerX()} ${it.centerY()}") }
+    private fun up(v: View) = main { v.isAttachedToWindow && v.isShown && v.width > 0 }
+    private fun stopShown() = main { ov.bubble.stop.visibility == View.VISIBLE && ov.bubble.root.isAttachedToWindow }
+    private fun default(): Target = Device.start(FIXTURE).let { Device.waitFixtureInFront(s) }
+    private fun AxNode.says(text: String) = listOf(title, label, value).any { it?.contains(text) == true }
+    private fun query(t: Target) = waitFor("the query field", 10_000) { Device.treeOf(s, t).firstOrNull { it.role == "field" && it.placeholder == "Search" } }
+    private fun title() = main { ov.bubble.title.text.toString() }
+    private fun caption() = main { ov.caption }
+
+    private fun ear(e: Ear) = e.also { Device.onMain { ov.recogniser = it } }
+
+    /** A real touch held still on the bubble for `ms`, through the input system. */
+    private fun hold(ms: Long) {
+        waitFor("the bubble", 5_000) { up(ov.bubble.info).takeIf { it } }
+        Thread.sleep(300) // measured: a touch on a bubble shown a moment ago can miss
+        val r = onScreen(ov.bubble.info)
+        shell("input swipe ${r.centerX()} ${r.centerY()} ${r.centerX()} ${r.centerY()} $ms")
+    }
+
+    /** The overlay's hooks with consent yes, every label kept. */
+    private inner class Yes : Hooks by ov {
+        val labels: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        override fun label(label: String, detail: String?) { ov.label(label, detail); labels += label }
+        override fun task(update: freefall.core.TaskUpdated) { ov.task(update); labels += "task:${update.state}" }
+        val asked = AtomicInteger()
+        override suspend fun consent(all: List<String>, new: List<String>): Boolean { asked.incrementAndGet(); return true }
+    }
+
+    private fun withScope(block: (CoroutineScope) -> Unit) {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try { block(scope) } finally { scope.cancel() }
+    }
+
+    private fun brainConfig(provider: String) = JSONObject()
+        .put("provider", provider).put("decider", "fake")
+        .put("data_dir", ctx.cacheDir.resolve("brain-test").path).toString()
+
+    private fun scripted(script: String, block: () -> Unit) {
+        if (!Python.isStarted()) Python.start(AndroidPlatform(ctx))
+        val file = ctx.cacheDir.resolve("fake-script.txt").apply { writeText(script) }
+        val env = Python.getInstance().getModule("os")["environ"]!!
+        env.callAttr("__setitem__", "FREEFALL_FAKE_SCRIPT_FILE", file.path)
+        try {
+            s.brainConfig = brainConfig("fake:script")
+            block()
+        } finally {
+            env.callAttr("pop", "FREEFALL_FAKE_SCRIPT_FILE", null)
+            file.delete()
+        }
+    }
+
+    private fun awake() {
+        shell("input keyevent KEYCODE_WAKEUP")
+        shell("wm dismiss-keyguard")
+        waitFor("screen on and unlocked", 10_000) { s.screenUsable().takeIf { it } }
+    }
+
+    // ---- hold to talk ---------------------------------------------------------------------
+
+    /** A real held touch opens the recogniser; the bubble says Listening only while it is open, then what was heard. A tap still opens the box. */
+    @Test fun aHeldTouchListensAndATapOpensTheBox() {
+        val e = ear(Ear(""))
+        val held = thread { hold(2_500) }
+        waitFor("the recogniser open", 5_000) { e.open.get().takeIf { it } }
+        assertEquals("Listening", title())
+        assertNull("the box opened on a hold", main { ov.box })
+        held.join()
+        waitFor("the recogniser closed", 5_000) { (!e.open.get()).takeIf { it } }
+        waitFor("Listening gone", 5_000) { title().takeIf { it != "Listening" } }
+        assertEquals(1, e.opened.get())
+        assertEquals(Overlay.NOTHING_HEARD, waitFor("the caption", 5_000) { caption() })
+        assertNull("a hold opened the box", main { ov.box })
+        // A short tap is still a click: the box, and no listening.
+        tap(ov.bubble.info)
+        waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+        assertEquals(1, e.opened.get())
+        // The bubble says that holding talks.
+        assertTrue(main { ov.bubble.info.contentDescription.toString() }.contains("hold to talk"))
+    }
+
+    /** The long-click action listens too, until the end of speech (the fake's 1 s here). */
+    @Test fun theLongClickActionListensUntilTheEndOfSpeech() {
+        val e = ear(Ear("", endMs = 1_000))
+        assertTrue(main { ov.bubble.info.performAccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, null) })
+        waitFor("the recogniser open", 5_000) { e.opened.get().takeIf { it == 1 } }
+        waitFor("the end of speech", 5_000) { (!e.open.get() && title() != "Listening").takeIf { it } }
+        assertFalse(e.cancelled.get())
+    }
+
+    /** No on-device recogniser: voice is off and the bubble says so; nothing listens. */
+    @Test fun noRecogniserMeansVoiceIsOff() {
+        val e = ear(Ear("search for Jev", on = false))
+        hold(1_200)
+        assertEquals(AndroidRecogniser.NO_RECOGNISER, waitFor("the caption", 5_000) { caption() })
+        assertEquals(0, e.opened.get())
+        assertNull("a refused hold opened the box", main { ov.box })
+    }
+
+    /** No microphone permission: nothing listens, and the bubble says where to allow it. */
+    @Test fun noPermissionMeansNothingListens() {
+        val e = ear(Ear("search for Jev"))
+        Device.onMain { ov.micAllowed = { false } }
+        hold(1_200)
+        assertEquals(AndroidRecogniser.NO_MIC, waitFor("the caption", 5_000) { caption() })
+        assertTrue(AndroidRecogniser.NO_MIC.contains("under Voice"))
+        assertEquals(0, e.opened.get())
+    }
+
+    // ---- where the text goes --------------------------------------------------------------
+
+    /** Spoken text starts a task with the stored default, here Background, and the embedded brain runs it to the end. */
+    @Test fun aSpokenTaskRunsWithTheEmbeddedBrain() = scripted("type #1 \"Jev\"\npress #2\n---\ndone \"found\"") {
+        val t = default()
+        Settings(ctx).mode = Mode.Background
+        ear(Ear("search for Jev"))
+        hold(1_000)
+        waitFor("Results for Jev", 30_000) { Device.treeOf(s, t).any { it.says("Results for Jev") }.takeIf { it } }
+        Unit
+    }
+
+    /** A spoken "stop" while a scripted task runs goes to its session: the brain stops it, and no later command acts. */
+    @Test fun aSpokenStopStopsTheRunningTask() = scripted("wait 4000\ntype #1 \"Jev\"\npress #2\n---\ndone \"found\"") {
+        val t = default()
+        Settings(ctx).mode = Mode.Background
+        val seen = s.hooks as Yes
+        val e = ear(Ear("search for Jev", "stop"))
+        hold(1_000)
+        waitFor("working", 20_000) { seen.labels.takeIf { "Working" in it } }
+        // The defaults change meanwhile: the text still goes to the running task.
+        Settings(ctx).mode = Mode.DryRun
+        hold(1_000)
+        waitFor("Paused", 10_000) { seen.labels.takeIf { "Paused" in it } }
+        assertEquals(2, e.opened.get())
+        assertEquals("the spoken stop started a new task instead of going to the running one", 1, seen.asked.get())
+        Thread.sleep(5_000)
+        assertNull("a command acted after a spoken stop", query(t).value)
+    }
+
+    // ---- the rules ------------------------------------------------------------------------
+
+    /** Rule 1: a spoken task uses the stored default, which starts as Dry-run: its first step is drawn, nothing acts. */
+    @Test fun rule1_aSpokenTaskUsesTheStoredDefaultDryRun() {
+        val t = default()
+        assertEquals(Mode.DryRun, Settings(ctx).mode)
+        s.brainConfig = brainConfig("fake:demo")
+        val e = ear(Ear("search for Jev"))
+        hold(1_000)
+        waitFor("a Dry-run mark", 30_000) { main { ov.marks() }.firstOrNull { it.label?.startsWith("Dry-run") == true } }
+        assertEquals(1, e.opened.get())
+        assertNull("the box opened: the task was not the spoken one", main { ov.box })
+        assertNull("Dry-run acted", query(t).value)
+    }
+
+    /** Rule 3: a spoken task asks the same consent question before any frame; a no sends nothing. */
+    @Test fun rule3_aSpokenTaskAsksBeforeAnyFrame() {
+        default()
+        s.hooks = s.asking(ov)
+        s.consentStore = Settings(ctx).consent
+        try {
+            s.brainConfig = brainConfig("fake:demo")
+            val shots = s.screenshots.get()
+            val e = ear(Ear("search for Jev"))
+            hold(1_000)
+            val q = waitFor("the question", 15_000) { main { ov.question }?.takeIf { up(it.root) && main { it.cancel.height > 0 } } }
+            assertEquals(1, e.opened.get())
+            Thread.sleep(1_000)
+            assertEquals("screenshots before an answer", shots, s.screenshots.get())
+            Thread.sleep(Tuning.CONFIRM_SETTLE_MS)
+            tap(q.cancel)
+            waitFor("the question closed", 5_000) { (main { ov.question } == null).takeIf { it } }
+            Thread.sleep(2_000)
+            assertEquals("screenshots after a no", shots, s.screenshots.get())
+            assertNull(Settings(ctx).consent.accepted())
+        } finally {
+            s.consentStore = Device.Forgetful
+        }
+    }
+
+    /** Rule 5: listening opens no window; the bubble stays this app's own: not in the tree, black in frames, cut out of the touch scope. */
+    @Test fun rule5_listeningOpensNoWindowAndTheBubbleStaysOwn() {
+        default()
+        fun ours() = s.windows.count { it.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+        waitFor("the bubble", 5_000) { up(ov.bubble.root).takeIf { it } }
+        Thread.sleep(500)
+        val before = ours()
+        val e = ear(Ear("", endMs = 30_000))
+        assertTrue(main { ov.listen(held = false) })
+        waitFor("listening", 5_000) { (e.open.get() && title() == "Listening").takeIf { it } }
+        Thread.sleep(500)
+        assertEquals("a new window while listening", before, ours())
+        val r = onScreen(ov.bubble.root)
+        assertTrue("own rects ${s.ownRects} miss the bubble $r", s.ownRects.any { it.contains(r) })
+        val sc = Screen(s, null)
+        val frame = Device.grabFrame(sc)
+        assertTrue("the bubble shows in a frame", Device.picture(frame).allBlack(r))
+        val tree = runBlocking { sc.tree() }.flatMap(Device::flatten)
+        assertFalse("the bubble is in the tree", tree.any { it.says("Listening") || it.says("Freefall") })
+        Device.onMain { ov.stopNow() }
+        waitFor("closed", 5_000) { e.cancelled.get().takeIf { it } }
+    }
+
+    /** Rules 6 and 3: speech answers no question. A hold while the pill, the consent question or the task box is up opens nothing. */
+    @Test fun rule6_rule3_speechAnswersNoQuestion() = withScope { scope ->
+        default()
+        val e = ear(Ear("yes", "yes", "yes"))
+        // The pill.
+        val pill = scope.async { ov.confirm("Press Search", 30.0) }
+        val p = waitFor("the pill", 10_000) { main { ov.pill }?.takeIf { up(it.root) } }
+        hold(1_000)
+        assertFalse(main { ov.listen(held = false) })
+        assertEquals(0, e.opened.get())
+        assertFalse("the pill was answered", pill.isCompleted)
+        tap(p.cancel)
+        assertFalse(runBlocking { withTimeout(5_000) { pill.await() } })
+        // The consent question.
+        val asked = scope.async { ov.askConsent(listOf("OpenRouter"), listOf("OpenRouter")) }
+        val q = waitFor("the question", 10_000) { main { ov.question }?.takeIf { up(it.root) } }
+        assertFalse(main { ov.listen(held = false) })
+        assertEquals(0, e.opened.get())
+        assertFalse("the question was answered", asked.isCompleted)
+        Thread.sleep(Tuning.CONFIRM_SETTLE_MS)
+        tap(q.cancel)
+        assertFalse(runBlocking { withTimeout(5_000) { asked.await() } })
+        // The task box.
+        Device.onMain { ov.openBox() }
+        waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+        assertFalse(main { ov.listen(held = false) })
+        assertEquals(0, e.opened.get())
+    }
+
+    /** Rule 7: Stop stays shown during a hold; Stop during listening closes the recogniser, and what it held goes nowhere. */
+    @Test fun rule7_stopDuringListeningCancelsTheRecogniser() {
+        default()
+        val release = runBlocking { ov.claimStop() }!!
+        try {
+            waitFor("Stop", 5_000) { stopShown().takeIf { it } }
+            val e = ear(Ear("search for Jev", "search for Jev"))
+            val held = thread { hold(2_000) }
+            waitFor("the recogniser open", 5_000) { e.open.get().takeIf { it } }
+            val stop = onScreen(ov.bubble.stop)
+            assertTrue("Stop went during a hold", stopShown())
+            assertTrue("Stop $stop is not own", s.ownRects.any { it.contains(stop) })
+            held.join()
+            waitFor("closed", 5_000) { (!e.open.get()).takeIf { it } }
+            // The long-click action's listening, then a real tap on Stop.
+            val e2 = ear(Ear("search for Jev", endMs = 30_000))
+            assertTrue(main { ov.listen(held = false) })
+            waitFor("the recogniser open", 5_000) { e2.open.get().takeIf { it } }
+            tap(ov.bubble.stop)
+            waitFor("the recogniser cancelled", 5_000) { e2.cancelled.get().takeIf { it } }
+            waitFor("Listening gone", 5_000) { title().takeIf { it != "Listening" } }
+            Thread.sleep(1_000)
+            assertNull("the cancelled words were used", main { ov.question })
+            assertFalse("the cancelled words were shown", caption() == "search for Jev")
+        } finally {
+            release()
+        }
+    }
+
+    /** Rule 11: no listening while the screen is off, and listening under way ends when it goes off. */
+    @Test fun rule11_noListeningWithTheScreenOff() {
+        default()
+        val power = s.getSystemService(PowerManager::class.java)
+        val e = ear(Ear("", endMs = 30_000))
+        try {
+            assertTrue(main { ov.listen(held = false) })
+            waitFor("the recogniser open", 5_000) { e.open.get().takeIf { it } }
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("screen off", 10_000) { (!power.isInteractive).takeIf { it } }
+            waitFor("the recogniser cancelled", 5_000) { e.cancelled.get().takeIf { it } }
+            assertFalse("listening with the screen off", main { ov.listen(held = false) })
+            assertEquals(1, e.opened.get())
+        } finally {
+            awake()
+        }
+    }
+
+    /** Rule 11, the other half: the screen is on and the lock screen shows. The emulator's lock screen is off: on for this test only. */
+    @Test fun rule11_noListeningWhileLocked() {
+        default()
+        val power = s.getSystemService(PowerManager::class.java)
+        val e = ear(Ear("", endMs = 30_000))
+        try {
+            shell("locksettings set-disabled false")
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("screen off", 10_000) { (!power.isInteractive).takeIf { it } }
+            shell("input keyevent KEYCODE_WAKEUP")
+            waitFor("screen on and locked", 10_000) { (power.isInteractive && s.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked).takeIf { it } }
+            assertFalse("listening while locked", main { ov.listen(held = false) })
+            assertEquals(0, e.opened.get())
+        } finally {
+            shell("locksettings set-disabled true")
+            awake()
+        }
+    }
+
+    // ---- spoken replies -------------------------------------------------------------------
+
+    /** Off by default; on, each say line is spoken and shown; Stop silences it and nothing is spoken until the next task; a hold silences it too. */
+    @Test fun spokenRepliesAreOffByDefaultAndStopSilencesThem() {
+        assertFalse(Settings(ctx).speakReplies)
+        ov.say("one")
+        waitFor("the caption", 5_000) { caption()?.takeIf { it == "one" } }
+        assertTrue("spoken while off: ${mouth.said}", mouth.said.isEmpty())
+        Settings(ctx).speakReplies = true
+        ov.say("two")
+        waitFor("spoken", 5_000) { mouth.said.toList().takeIf { it == listOf("two") } }
+        assertEquals("two", caption())
+        val n = mouth.silenced.get()
+        Device.onMain { ov.stopNow() }
+        assertTrue("Stop did not silence", mouth.silenced.get() > n)
+        ov.say("three")
+        waitFor("the caption", 5_000) { caption()?.takeIf { it == "three" } }
+        assertEquals("spoken after Stop", listOf("two"), mouth.said.toList())
+        // A new task's claim: speaking again; a hold silences it.
+        runBlocking { ov.claimStop() }?.invoke()
+        ov.say("four")
+        waitFor("spoken", 5_000) { mouth.said.toList().takeIf { it == listOf("two", "four") } }
+        val m = mouth.silenced.get()
+        ear(Ear(""))
+        hold(1_000)
+        assertTrue("a hold did not silence", mouth.silenced.get() > m)
+    }
+
+    /** Only an installed voice that needs no network, for the phone's language (rule 3). */
+    @Test fun theVoiceChoiceRefusesANetworkVoice() {
+        fun voice(name: String, locale: Locale, network: Boolean, features: Set<String> = emptySet()) =
+            Voice(name, locale, Voice.QUALITY_NORMAL, Voice.LATENCY_NORMAL, network, features)
+        val net = voice("net", Locale.US, network = true)
+        val missing = voice("missing", Locale.US, network = false, features = setOf(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED))
+        val french = voice("fr", Locale.FRANCE, network = false)
+        val local = voice("local", Locale.UK, network = false)
+        assertNull(offlineVoice(setOf(net), Locale.US))
+        assertNull(offlineVoice(setOf(net, missing, french), Locale.US))
+        assertNull(offlineVoice(null, Locale.US))
+        assertEquals(local, offlineVoice(setOf(net, missing, french, local), Locale.US))
+    }
+}

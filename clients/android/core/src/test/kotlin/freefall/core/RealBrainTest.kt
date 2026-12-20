@@ -132,6 +132,35 @@ class RealBrainTest {
         assertEquals(listOf<Pair<AxAction, String?>>(AxAction.Insert to "Jev", AxAction.Press to null), r.ax.acts.toList(), "${r.t.results()} ${r.hooks.log}")
     }
 
+    /**
+     * Phase 8: what the recogniser heard goes to the brain as text with `spoken: true`, and a spoken
+     * "stop" stops the running task: Paused, and no later command acts. No audio goes out.
+     */
+    @Test
+    fun spokenTextReachesTheBrainAndASpokenStopStops() = runBlocking {
+        val script = "wait 4000\ntype #1 \"Jev\"\npress #2\n---\ndone \"found\""
+        val r = connect(token(), provider = "fake:script", script = script, mode = Mode.Background, target = "Fixture",
+            nodes = listOf(
+                AxNode("field", title = "Search", rect = listOf(100, 300, 400, 80)),
+                AxNode("button", title = "Search", rect = listOf(100, 500, 200, 80)),
+            ))
+        val ear = FakeRecogniser("search for Jev", "stop")
+        val letGo = kotlinx.coroutines.CompletableDeferred(Unit)
+        r.s.start(20_000)
+        r.s.captureOnce()
+        r.s.sendText(ear.listen(letGo), spoken = true)
+        withTimeout(20_000) { while ("label Working" !in r.hooks.log) { r.s.captureOnce(); delay(300) } }
+        r.s.sendText(ear.listen(letGo), spoken = true)
+        withTimeout(20_000) { while ("label Paused" !in r.hooks.log) delay(100) }
+        // Past the script's wait: frames still go, and nothing acts.
+        repeat(20) { r.s.captureOnce(); delay(300) }
+        assertTrue(r.ax.acts.isEmpty() && r.input.performed.isEmpty(), "acted after a spoken stop: ${r.ax.acts} ${r.input.performed} ${r.hooks.log}")
+        val sent = r.t.of("input.text.append").map { it["text"]!!.jsonPrimitive.content to it["spoken"]?.jsonPrimitive?.content }
+        assertEquals(listOf("search for Jev" to "true", "stop" to "true"), sent)
+        assertTrue(r.t.texts.map(::type).none { it.startsWith("input.audio") }, "${r.t.texts.map(::type)}")
+        assertEquals(r.t.of("media.frame.meta").size, r.t.binaries.size, "a binary that is not a frame")
+    }
+
     @Test
     fun rule8_aWrongTokenIsClosedByTheBrain() = runBlocking {
         val r = connect(token(), sessionToken = token())

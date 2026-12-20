@@ -119,4 +119,12 @@ object Tuning {
      * (Stop answers it no at once), so it has an end.
      */
     const val CONSENT_WAIT_MS = 60_000L
+
+    // ---- voice (Phase 8) ----
+    /** A touch on the bubble held still this long opens the recogniser; a shorter one is a click. */
+    const val HOLD_MS = 400L
+    /** Listening ends after this long whatever happens: a hold that is never let go, or the long-click action. */
+    const val LISTEN_MAX_MS = 15_000L
+    /** After the user lets go, the recogniser has this long to give its text; then nothing was heard. */
+    const val RESULT_WAIT_MS = 3_000L
 }

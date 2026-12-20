@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
     <!-- The embedded brain reaches the model provider; the client reaches the brain on 127.0.0.1. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Phase 8: only while the user holds the bubble, for Android's on-device recogniser. No audio is sent. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- androidx.core adds this pair for registerReceiver on Android 12 and older, where it checks
          it; from 13 the platform flag does the job, and minSdk is 34. -->
     <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
@@ -13,6 +15,13 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Phase 8: the on-device recogniser and the text-to-speech engine -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
     </queries>
 

@@ -114,6 +114,27 @@ interface Hooks {
     fun closed(reason: String) {}
 }
 
+// ---- voice (Phase 8) -------------------------------------------------------
+
+/**
+ * Speech to text on the phone. Two implementations: Android's on-device recogniser (the app's
+ * Voice.kt) and the tests' fakes. Only text comes out: no audio ever leaves it.
+ */
+interface Recogniser {
+    /** The phone can recognise speech on the device. False: voice is off. */
+    fun available(): Boolean
+
+    /**
+     * Listens until `enough` completes (the user let go), the speaker stops, or a maximum, and
+     * returns what was heard ("" for nothing). Cancelling closes the microphone. Throws [VoiceOff]
+     * when it cannot listen.
+     */
+    suspend fun listen(enough: kotlinx.coroutines.Deferred<Unit>): String
+}
+
+/** Listening is not possible now; the message is a plain sentence for the user. */
+class VoiceOff(message: String) : Exception(message)
+
 // ---- transport -------------------------------------------------------------
 
 sealed interface Incoming {
