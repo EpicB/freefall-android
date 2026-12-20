@@ -42,7 +42,15 @@ object Device {
     private var savedSettings: Pair<String, String>? = null
 
     /** Turns the service on (am instrument may have turned it off) and waits until it has connected. */
-    fun service(): FreefallService {
+    fun service(): FreefallService = connect().also { it.consentStore = Forgetful }
+
+    /** Remembers no consent, so a test's yes never reaches the app's stored settings (AppShellTest sets the real one). */
+    object Forgetful : freefall.core.ConsentStore {
+        override fun accepted(): Set<String>? = null
+        override fun remember(names: Set<String>) {}
+    }
+
+    private fun connect(): FreefallService {
         FreefallService.connected.value?.let { if (enabled()) return it }
         if (savedSettings == null) {
             savedSettings = shell("settings get secure enabled_accessibility_services").trim() to
@@ -51,6 +59,12 @@ object Device {
         shell("settings put secure enabled_accessibility_services $SERVICE")
         shell("settings put secure accessibility_enabled 1")
         return waitFor("service connected", 30_000) { FreefallService.connected.value }
+    }
+
+    /** Clears what the app stores (settings, consent, keys); for phase 7 tests' finally. */
+    fun clearAppData(ctx: android.content.Context) {
+        ctx.getSharedPreferences(Settings.PREFS, 0).edit().clear().commit()
+        java.io.File(ctx.noBackupFilesDir, "keys").deleteRecursively()
     }
 
     private fun enabled() = shell("settings get secure enabled_accessibility_services").contains(SERVICE)

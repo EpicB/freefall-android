@@ -111,4 +111,12 @@ object Tuning {
     const val GUIDE_MARK_MS = 6000L
     /** `ink.draw` without `ttl_ms`, and the Dry-run marker (the Mac's default `ttl_ms`). */
     const val INK_TTL_MS = 1200L
+
+    // ---- the app shell (Phase 7) ----
+    /**
+     * The consent question waits this long for an answer, then it is no (rule 3). The Mac's
+     * disclosure window waits without end; here the question holds up the service's task() call
+     * (Stop answers it no at once), so it has an end.
+     */
+    const val CONSENT_WAIT_MS = 60_000L
 }

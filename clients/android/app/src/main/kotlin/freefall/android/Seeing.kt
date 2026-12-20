@@ -293,8 +293,9 @@ class Screen(
         val wins = scope.draws.map { it.first }
         val seen = layout(wins) ?: return null
         // A keyboard shows each key as it is pressed, which spells a password out: while a password field
-        // is on screen, keyboards are left out of the frame.
-        val secrets = seen.any { it.size > 2 }
+        // is on screen, keyboards are left out of the frame. Also while a screen of this app is on screen: its
+        // API key field is a password field, but in a window no frame shows, so not in `seen` (rules 5 and 9).
+        val secrets = seen.any { it.size > 2 } || before.any { it.pkg == own && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         // A screen follows its tree by a few display frames. Without this wait a picture could still show
         // a password field where the tree no longer has it.
         // ponytail: an app that takes longer than this to draw its next screen can show the old one. If

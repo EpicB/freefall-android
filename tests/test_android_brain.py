@@ -72,3 +72,24 @@ def test_speech_to_text_is_off_whatever_the_settings_ask_for(overrides):
     assert answer["type"] == "session.created"
     assert answer["data"]["stt"] == "off"
     assert answer["data"]["provider"] == "fake:demo"  # the other settings are kept
+
+
+def test_keys_live_in_the_environment_only_while_the_brain_runs(tmp_path):
+    # As the Mac app: the chosen provider as app_provider, its key under its env name, and
+    # FREEFALL_APP_KEYS naming the keys the app gave. Anything else handed in is dropped.
+    import os
+
+    overrides = json.dumps({"decider": "fake", "data_dir": str(tmp_path)})
+    keys = json.dumps({"OPENROUTER_API_KEY": "made-up-test-key", "SOMETHING_ELSE": "x"})
+    try:
+        android_brain.start("a" * 32, overrides, "openrouter:", keys)
+        assert os.environ["OPENROUTER_API_KEY"] == "made-up-test-key"
+        assert os.environ["FREEFALL_APP_KEYS"] == "OPENROUTER_API_KEY"
+        assert "SOMETHING_ELSE" not in os.environ
+    finally:
+        android_brain.stop()
+    assert "OPENROUTER_API_KEY" not in os.environ and "FREEFALL_APP_KEYS" not in os.environ
+    # A provider the app does not offer is refused, and no key is left behind.
+    with pytest.raises(ValueError):
+        android_brain.start("a" * 32, overrides, "local:", keys)
+    assert "OPENROUTER_API_KEY" not in os.environ

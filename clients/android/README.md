@@ -17,7 +17,7 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr
 ## `:core` (phase 3)
 
 Plain Kotlin, no Android: the protocol and the session logic. `./gradlew :core:test` runs on the PC
-in about 10 s (39 tests). It needs the repo venv (`.venv/bin/python` at the repo root; Gradle passes
+in about 10 s (41 tests). It needs the repo venv (`.venv/bin/python` at the repo root; Gradle passes
 it as `FREEFALL_PYTHON`); without it the tests fail, they never skip.
 
 - `Protocol.kt`: wire types, envelope, `>BdI` media header, owner proof (HMAC-SHA256).
@@ -506,7 +506,7 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
 - A command that names a frame taken just before a turn is mapped with that frame's size. A
   session keeps the display size it was created with.
 - The pill has two places: the top, or the bottom when the bubble is at the top.
-- The task box is taller than a turned screen (phase 7).
+- The task box is taller than a turned screen (it scrolls since phase 7).
 - Back in the task box was run on Android 16 only. The double Volume Down was run with a virtual
   keyboard on the emulator, not with a phone's own keys.
 - After `Tuning.REMEASURE_TRIES` tries in a row, a window whose measured place still does not fit
@@ -530,6 +530,139 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
 | a label below the display is not moved above its mark | rule4_noMarkOverAPasswordField (the label ends at y 2486 of 2400) |
 | the idle label `Listening` taken as the Listening state | theBrainsIdleLabelIsNotShownAsListening |
 | no back callback on the task box | backClosesTheBox |
+
+## App shell (phase 7)
+
+Files: `app/.../MainActivity.kt` (the app's screen), `Settings.kt` (`Settings`: the choices, in
+the shared preferences file `settings`; `Keys`: the API key store), `FreefallService.kt` (the hooks
+with consent, the consent store, Drive consent, the brain's provider and keys, `forgetKeys()`),
+`Overlay.kt` (the consent question, the task box's scroll and defaults, the Drive refusal),
+`Seeing.kt` (the keyboard black while the app's screen is up), `Tuning.kt` (`CONSENT_WAIT_MS`),
+`python/android_brain.py` (keys and `app_provider`), `res/xml/data_extraction_rules.xml`. Tests:
+`AppShellTest.kt` (16), `SessionTest.rule3_noFrameWhileAskedAndANewNameIsMarkedNew` in `:core`,
+`tests/test_android_brain.py::test_keys_live_in_the_environment_only_while_the_brain_runs` on the PC.
+
+### How it works
+
+- **First run.** The screen says what Freefall does, then what the accessibility service does: it
+  reads the screen and the text of apps; while a task runs it sends them to the provider picked
+  below; in Background and Drive it taps and types. Agree (nothing is ticked beforehand) or Not
+  now (closes the app). Until Agree nothing else of the app opens, and the service keeps the
+  bubble hidden (`showBubble(settings.disclosureAccepted)` when it connects), even when it is
+  already on. Agree shows the bubble at once.
+- **Accessibility service.** A status line that follows `FreefallService.connected`, a button that
+  opens the system's accessibility settings, and one line for phones that grey the switch out as
+  a restricted setting (App info, the menu, Allow restricted settings): *unverified*, the emulator
+  does not restrict an app installed by adb.
+- **Models.** The provider (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Vercel AI Gateway:
+  the six of the brain's `KEY_ENV_FOR`, the providers that take a pasted key; not `local`, `demo`,
+  or the signed-in command-line vendors), its API key, and an optional model. A model is a name
+  (`gpt-5`) or `vendor:model` whose vendor is the picked provider; any other vendor is refused
+  with a sentence that says which to pick. Empty means the brain's default for that provider.
+- **Key store (rule 9).** `Keys`: AES-256-GCM, the key in the Android Keystore under
+  `freefall-api-keys` (not exportable, no user authentication: the service uses it with the phone
+  in a pocket), only `KeyStore`, `KeyGenerator` and `Cipher`. One file per key in
+  `no_backup/keys/<ENV NAME>`: the 12-byte IV, then the ciphertext; the env name is the
+  associated data. Written to a `.tmp` file and renamed. A file that does not open is no key: the
+  screen says the saved key cannot be read and offers Replace and Remove, the log names only the
+  exception class, and a task gets the brain's missing-key message. A saved key is never shown
+  again: the field goes, "A key for X is saved." stays, with Replace and Remove. The field is a
+  password field with autofill and saved state off, and is emptied when Save is pressed.
+- **Backup.** `allowBackup="false"`, and `data_extraction_rules.xml` excludes every domain from
+  cloud backup and from device transfer, the `device_*` ones included (Direct Boot storage is not
+  used today; the rules hold if it ever is).
+- **The task box.** Its default mode and scope come from the app's screen (Dry-run and Whole
+  phone when nothing is set, rule 1); Background still forces This app. The box scrolls when
+  the display is too low for it (`Scroller`, a ScrollView capped at the room left).
+- **Drive.** A sentence and a switch ("Let Drive touch the screen for me"), off by default. It
+  sets `service.driveConsent`, also when the service connects. Without it Drive from the box is
+  refused with "Drive is off. Turn it on in the Freefall app, under Drive."
+- **Consent (rule 3).** `service.hooks` is `asking(overlay)`: the overlay with `consent` replaced
+  (`object : Hooks by overlay`). The question is an overlay window shown through `show()` (own
+  before it shows, clamped), placed beside, above or below the bubble so it never covers Stop. It
+  names every company, marks the new ones `(new)`, says what is sent and that nothing goes before
+  a yes, and has Allow and Cancel. Its words scroll when the room is low; the buttons always show.
+  Back is Cancel. No answer in `Tuning.CONSENT_WAIT_MS` (60 s) is no. Stop, the button or Volume
+  Down twice, answers no at once: `stopNow()` completes the question's answer before anything
+  else, and a Stop that came before the question opens makes it no without showing it. The hook
+  calls neither `task()` nor `stop()`. The accepted names are in the `settings` preferences
+  (`consentGiven`, `consent`), written with `commit()`. A local model ("fake") is shown as "To no
+  company: this model runs on the phone."
+- **The brain's configuration.** As the Mac app's `serve --app-provider`:
+  `android_brain.start(token, overrides, "vendor:model", keys)` sets the chosen provider's key in
+  the Python process's environment under its env name, `FREEFALL_APP_KEYS` to that name, and calls
+  `load_config(overrides, app_provider=…)` with `stt` off. Only the chosen provider's key is
+  handed over, as a JSON argument; it is in no file, no `brainConfig`, no log. `stop()` and a
+  failed start take every `*_API_KEY` and `FREEFALL_APP_KEYS` out again. Remove on the screen
+  calls `FreefallService.forgetKeys()`, which stops the brain. A change of provider, model or key
+  restarts the brain at the next task (`Keys.version` and the spec are part of what the running
+  brain is compared with).
+- **A missing key.** The brain's own words, "No key for OpenRouter. Paste it in Settings > Models.",
+  come as the task's `missing_key` error before any request, and show in the bubble. The screen's
+  section is called "Models" so the words lead there.
+- **`open "Freefall"`** still gives `open_not_found` (`openBringsTheAppToTheFront`): the app's
+  screen is black and untouchable to the model (rules 5 and 9), so opening it serves no task.
+
+### Rules 5 and 9 on the app's own screen
+
+With `MainActivity` in front and a Whole phone Drive session running
+(`rule5_theAppsScreenIsNeverSeenOrTouched`): the activity's window covers the whole display, so
+`visibleScope` leaves nothing and no frame goes out at all; a tap on it is refused
+(`off_target_window`); with the key field focused and the keyboard up, `type` is refused and the
+field stays empty, and still no frame goes out (the app's window covers the keyboard's area too).
+With the window made the top half (as in split screen), frames go out, and the app and the
+keyboard are black in them: `Screen.grab` counts the keyboard as secret while any window of this
+app is listed, since the key field is in a window no frame shows. No word of the screen is in an
+element table or anything sent to the brain.
+
+### Notes for phases 8 and 9
+
+- Phase 8: `RECORD_AUDIO` would be asked from `MainActivity`; the disclosure would then have to
+  name the microphone. `stt` stays off in `android_brain.start`.
+- Phase 9: `adb install` does not mark the app restricted; installed from a file, the user must
+  allow restricted settings first (the screen's help line). Check the line's wording on a phone.
+- Phase 9: what the brain keeps in its data directory: the key is in none of the app's files
+  after a task (`rule9_aKeyGivenToTheBrainLandsNowhereElse` walks the whole data directory).
+
+### Where phase 7 differs from PLAN.md
+
+- PLAN's check "restarts the app": the test makes a new `Keys` object (nothing cached; the
+  Keystore key is looked up again) and recreates the activity, in the same process. The app
+  process is not killed: the instrumentation runs in it.
+- The disclosure also says that Background and Drive tap and type, and that Not now is possible.
+- Consent waits 60 s for an answer; PLAN gives no time.
+- Only the chosen provider's key goes to the brain, though `Keys` can hold one per provider.
+
+### Known limits (phase 7)
+
+- The consent question is placed when it opens and when the display turns; a bubble dragged under
+  it meanwhile is covered.
+- Stored consent cannot be seen or withdrawn yet, and a key is not checked against its provider.
+- The key leaves the Keystore as a Java `String` and lives as one in the Python process while the
+  brain runs; neither can be wiped.
+- The restricted-settings line is *unverified* (no phone that restricts adb installs here).
+
+### Breaks (phase 7)
+
+Each break was made by hand in the source, the named tests run, and the file put back
+(the named `AppShellTest` tests for the device rows, `:core:test --tests freefall.core.SessionTest` for `:core`).
+
+| Break | Failing tests |
+|---|---|
+| rule 1: the box ignores the stored mode | rule1_theBoxStartsWithTheStoredDefaults (`Guide and This app`) |
+| rule 3: the hook says yes without asking | rule3_theQuestionNamesEveryCompanyAndNothingGoesBeforeAYes, rule3_aTaskAsksOnceAndRemembers (no question within 10 s) |
+| rule 3: no answer in time is yes | rule3_cancelBackNoAnswerAndStopAreNo |
+| rule 3: no back callback on the question | rule3_cancelBackNoAnswerAndStopAreNo (no answer within 10 s) |
+| rule 3: new names not marked `(new)` | rule3_theQuestionNamesEveryCompanyAndNothingGoesBeforeAYes |
+| rule 3: `remember` writes nothing | rule3_aTaskAsksOnceAndRemembers (a new store has `null`, not `[]`) |
+| rule 3 (`:core`): `captureOnce` without the consent check | rule3_noFrameWhileAskedAndANewNameIsMarkedNew, rule3_nothingIsCapturedBeforeConsent |
+| rule 3 (`:core`): a known store never finds a new name | rule3_noFrameWhileAskedAndANewNameIsMarkedNew, rule3_consentNamesEveryServiceTheBrainReports |
+| rule 7: Stop leaves the question open | rule7_theStopButtonAnswersTheQuestionNo, rule7_volumeDownTwiceAnswersTheQuestionNo (no answer within 5 s) |
+| rule 9: the key stored without encryption | rule9_aKeyIsStoredEncryptedAndReadBack (`the stored bytes hold the key`) |
+| rule 9: the key field keeps saved state | rule9_theAppsScreenSavesAndRemovesAKey |
+| rule 9: `_forget_keys` leaves the keys | rule9_aKeyGivenToTheBrainLandsNowhereElse (the key still in the brain's environment) |
+| rule 9: `device_sharedpref` not excluded from cloud backup | rule9_nothingIsBackedUp |
+| rules 5 and 9: the keyboard not secret while the app's screen is up | rule5_theAppsScreenIsNeverSeenOrTouched (`the keyboard … is not black`) |
 
 ## Test emulator
 
@@ -586,7 +719,9 @@ passes in the third command. Later phases must add no failures.
 `./brain-checks.sh` gives the same numbers. With the Android platform tests of phase 1 the Python
 suite stands at 5221 passed, 49 skipped; the two cargo lines are unchanged. Phase 2 adds the 6
 tests of `tests/test_android_brain.py`, which run `android_brain.py` on the PC, and phase 3 a
-seventh (speech-to-text is off): 5228 passed, 49 skipped.
+seventh (speech-to-text is off): 5228 passed, 49 skipped. Phase 7 adds an eighth (the keys in the
+brain's environment), run on its own (8 passed); the full suite was not run again, as `src/` and
+`protocol/` are unchanged.
 
 Two tests measure wall-clock time: that release test and its Python twin,
 `tests/test_gate_backtracking.py`. Each failed once here while other programs kept the machine busy
@@ -858,6 +993,30 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   withContext(Dispatchers.Main) { … } }` returns it
   (`stopIsGivenBackWhenATaskIsCancelledAsItStarts`).
 
+### App shell (phase 7, emulator-5584, Android 16)
+
+- **The app's window covers the display.** `MainActivity` (edge to edge, the default for target
+  SDK 35+) is listed at (0, 0, 1080, 2400), under the status bar's window. A Whole phone frame
+  then has nothing to show and none is made; with the keyboard up still none, as the app's window
+  covers the keyboard's area too. `Window.setLayout` on the activity makes its window smaller
+  (the test's stand-in for split screen), and then frames go out with the app and keyboard black.
+- **A key file that does not open** (40 random bytes) gives `AEADBadTagException` from
+  `Cipher.doFinal`; it is logged by class name only (`aMissingKeyIsShownInTheBubble`).
+- **The missing-key error** comes from the brain at the task's text (`session.start` checks the
+  planner's key before any request) as `error` `missing_key`, then `done`; no request is made.
+- **Overlay layout.** In a wrap-content vertical `LinearLayout`, a child measured to fill the room
+  left nothing for the button row after it: the row was laid out 0 high and its taps went nowhere.
+  The question gives the row its measured height outright and the scroller the weight.
+- **Back on a focusable overlay** reaches its `OnBackInvokedCallback` (the question, as the task
+  box in phase 6), sent with `input keyevent KEYCODE_BACK`.
+- **A tap on a new activity too early** is dropped: "Not sending touch gesture to …
+  ActivityRecordInputSink … NO_INPUT_CHANNEL", though the activity was already RESUMED. The test
+  waits for `hasWindowFocus()` before `input tap`.
+- **logcat outlives the app.** A failing test's message goes to logcat (`TestRunner`) and stays
+  there after the app is uninstalled: one break run's `assertNull(key)` printed the made-up key,
+  and the next full runs found it. The tests' messages now never hold the key, and the logcat
+  check looks for this run's key (a random part), not for the shared marker.
+
 ### Commands
 
 ```bash
@@ -868,10 +1027,17 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 77 tests and takes about 4 min: `ActingTest` 27, `EmbeddedBrainTest` 4,
-`OverlayTest` 21, `SeeingTest` 25. (Gradle's own last line says 79: it counts the two skipped tests twice.) `:core:test` is 40 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 93 tests and takes about 4.5 min: `ActingTest` 27, `AppShellTest` 16,
+`EmbeddedBrainTest` 4, `OverlayTest` 21, `SeeingTest` 25. (Gradle's own last line says 95: it counts the two skipped tests twice.) `:core:test` is 41 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
-in one run of five, the one the review of phase 6 found in one run of three.
+in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
+`SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of
+ten full runs, twice of them in a row: the fixture's keyboard did not come up, so the test
+never got to a frame. The system's own `ImeTracker` timed out (at
+`PHASE_WM_GET_CONTROL_WITH_LEASH` once, at `PHASE_WM_NOTIFY_IME_VISIBILITY_CHANGED_FROM_CLIENT`
+twice) on a show asked for under a second after the previous fixture's keyboard was taken away
+with its process. The test now taps once more when the keyboard is not up after 10 s; what it
+checks in the frame is unchanged.
 
 `SeeingTest` (about 2 minutes) turns the service on in its setup through the
 instrumentation shell and puts both settings back afterwards. Its `measure` test logs what a grab

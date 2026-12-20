@@ -361,8 +361,11 @@ class SeeingTest {
             val t = fixture(*extras)
             waitFor("no keyboard yet", 20_000) { s.readWindows()?.takeIf { ime() == null } }
             val q = queryRect(fixtureNodes().first)
+            fun up(ms: Long) = waitFor("the keyboard up and still", ms) { ime()?.takeIf { it.height() > 300 && run { Thread.sleep(500); ime() == it } } }
             Device.shell("input tap ${q.centerX()} ${q.centerY()}")
-            return t to waitFor("the keyboard up and still", 20_000) { ime()?.takeIf { it.height() > 300 && run { Thread.sleep(500); ime() == it } } }
+            // A show asked for just after the last fixture's keyboard went away can time out in the system (README,
+            // "Commands"): one more tap then.
+            return t to (runCatching { up(10_000) }.getOrNull() ?: run { Device.shell("input tap ${q.centerX()} ${q.centerY()}"); up(20_000) })
         }
         // Without a password field the keyboard is in the frame: most of its area is keys (not black, not the app).
         val open = keyboard("no_password").second

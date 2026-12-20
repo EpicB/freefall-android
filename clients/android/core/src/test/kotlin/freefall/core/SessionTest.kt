@@ -8,6 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -108,6 +109,35 @@ class SessionTest {
         val other = FakeBrain(provider = "openrouter:google/gemini-2.5-flash")
         Session(SessionConfig(other.token, 1080, 2400), other, capture, ax, input, hooks, store, backgroundScope).start()
         assertEquals(listOf("OpenRouter (Google model)", "OpenAI"), hooks.asked.last(), "a new name asks again")
+    }
+
+    /** Phase 7: the question as the app shows it, open for a while; only the new name is marked; a no forgets nothing and adds nothing. */
+    @Test
+    fun rule3_noFrameWhileAskedAndANewNameIsMarkedNew() = runTest {
+        val answer = CompletableDeferred<Boolean>()
+        val news = mutableListOf<List<String>>()
+        hooks.consentAnswer = { _, new -> news += new; answer.await() }
+        val s = session()
+        val starting = backgroundScope.launch { s.start() }
+        runCurrent()
+        assertEquals(1, hooks.asked.size, "asked")
+        assertFalse(s.captureOnce(), "no frame while the question is open")
+        assertEquals(0, capture.grabs)
+        answer.complete(true)
+        starting.join()
+        assertTrue(s.captureOnce())
+        assertEquals(1, capture.grabs)
+        assertEquals(listOf("Anthropic", "OpenAI"), news.single())
+
+        hooks.consentAnswer = { _, new -> news += new; false }
+        val other = FakeBrain(provider = "openrouter:google/gemini-2.5-flash")
+        val s2 = Session(SessionConfig(other.token, 1080, 2400), other, capture, ax, input, hooks, store, backgroundScope)
+        assertFailsWith<SessionRefused> { s2.start() }
+        assertEquals(listOf("OpenRouter (Google model)", "OpenAI"), hooks.asked.last())
+        assertEquals(listOf("OpenRouter (Google model)"), news.last(), "only the new name is marked new")
+        assertEquals(setOf("Anthropic", "OpenAI"), store.names, "a no changes nothing")
+        assertFalse(s2.captureOnce())
+        assertEquals(1, capture.grabs)
     }
 
     /** The names disclosure.rs gives, on the cases of its own tests. */

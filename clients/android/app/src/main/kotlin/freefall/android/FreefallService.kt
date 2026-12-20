@@ -63,9 +63,18 @@ class FreefallService : AccessibilityService() {
         // and not to a service instance. brainLock guards it and every call into android_brain.
         private val brainLock = Any()
         private var brain: Brain? = null
+
+        /**
+         * A key was removed: the brain stops now, which takes every key out of its environment
+         * (android_brain.stop). A task that runs ends with it. Any thread but the main one.
+         */
+        fun forgetKeys() = synchronized(brainLock) {
+            brain = null
+            if (Python.isStarted()) Python.getInstance().getModule("android_brain").callAttr("stop")
+        }
     }
 
-    private class Brain(val config: String, val port: Int, val token: String)
+    private class Brain(val config: List<Any?>, val port: Int, val token: String)
 
     /** Screenshots requested from the platform by this instance: one per window and try. */
     val screenshots = AtomicInteger()
@@ -85,7 +94,15 @@ class FreefallService : AccessibilityService() {
     override fun onServiceConnected() {
         // One source for the debounce: the config's value is replaced by Tuning's.
         serviceInfo = serviceInfo.apply { notificationTimeout = Tuning.EVENT_DEBOUNCE_MS }
-        overlay = Overlay(this).also { it.start(); hooks = it }
+        val settings = Settings(this)
+        overlay = Overlay(this).also {
+            it.start()
+            // Rule 3 and the disclosure: no bubble before the user agreed to what Freefall does.
+            it.showBubble(settings.disclosureAccepted)
+            hooks = asking(it)
+        }
+        consentStore = settings.consent
+        driveConsent = settings.driveConsent
         current.value = this
     }
 
@@ -95,7 +112,12 @@ class FreefallService : AccessibilityService() {
      */
     @Volatile internal var overlay: Overlay? = null
 
-    /** The user's consent to Drive, which [Overlay]'s task box passes on (Phase 7 sets it). */
+    /** The overlay's hooks with its consent question (rule 3): the app's own wiring, which tests set again. */
+    internal fun asking(o: Overlay): Hooks = object : Hooks by o {
+        override suspend fun consent(all: List<String>, new: List<String>) = o.askConsent(all, new)
+    }
+
+    /** The user's consent to Drive, which [Overlay]'s task box passes on (Settings; the app's screen sets it). */
     @Volatile var driveConsent = false
 
     private var lastVolumeDown = 0L
@@ -104,7 +126,8 @@ class FreefallService : AccessibilityService() {
     public override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             val t = event.eventTime
-            if (t - lastVolumeDown <= Tuning.DOUBLE_PRESS_MS && captures?.isActive == true) {
+            // While Stop shows: also while the consent question is open, before any frame.
+            if (t - lastVolumeDown <= Tuning.DOUBLE_PRESS_MS && (captures?.isActive == true || overlay?.stopShowing == true)) {
                 lastVolumeDown = 0L
                 Log.i(TAG, "Stop: Volume Down twice")
                 overlay?.stopNow() ?: scope.launch { stop() }
@@ -159,7 +182,10 @@ class FreefallService : AccessibilityService() {
         override fun remember(names: Set<String>) {}
     }
 
-    /** The brain's config overrides, a JSON object (Phase 7). A change restarts the brain at the next task. */
+    /**
+     * The brain's config overrides, a JSON object (tests). A change restarts the brain at the next task,
+     * as does a change of the provider, the model or a key in [Settings] and [Keys].
+     */
     @Volatile var brainConfig: String = "{}"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -315,12 +341,21 @@ class FreefallService : AccessibilityService() {
      */
     private suspend fun startedBrain(): Brain = withContext(Dispatchers.IO) {
         synchronized(brainLock) {
-            val cfg = brainConfig
+            val overrides = brainConfig
+            val settings = Settings(this@FreefallService)
+            val spec = settings.spec()
+            // The key's version, never the key: the key is read only to hand it to a brain that starts.
+            val cfg = listOf(overrides, spec, Keys.version.get())
             brain?.takeIf { it.config == cfg } ?: run {
                 brain = null // forgotten first: a stop or a start that fails leaves no dead port behind
                 pyBrain().callAttr("stop") // nothing when none runs; a running one closes its sessions
                 val token = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
-                Brain(cfg, pyBrain().callAttr("start", token, cfg).toInt(), token).also { brain = it }
+                // Only the chosen provider's key goes to the brain. One that cannot be read is no key: the
+                // brain then says "No key for <provider>. Paste it in Settings > Models." at the task.
+                val env = Settings.keyEnv(settings.provider)
+                val keys = org.json.JSONObject()
+                (Keys(this@FreefallService).read(env) as? Keys.Read.Key)?.let { keys.put(env, it.text) }
+                Brain(cfg, pyBrain().callAttr("start", token, overrides, spec, keys.toString()).toInt(), token).also { brain = it }
             }
         }
     }

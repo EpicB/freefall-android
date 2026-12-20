@@ -34,6 +34,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import freefall.core.Gesture
@@ -71,7 +72,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Phase 6: the companion bubble with its Stop button, the task box, the confirmation pill and the
+ * Phase 6 (Phase 7 adds the consent question): the companion bubble with its Stop button, the task box, the confirmation pill and the
  * ink layer. Every one is a TYPE_ACCESSIBILITY_OVERLAY window of the service, which needs no
  * "display over other apps" permission. Plain framework views: they need no theme in a service window.
  *
@@ -145,9 +146,8 @@ class Overlay(
         return r
     }
 
-    private fun size(v: View, lp: WindowManager.LayoutParams) {
-        val d = display()
-        v.measure(View.MeasureSpec.makeMeasureSpec(d.width(), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(d.height(), View.MeasureSpec.AT_MOST))
+    private fun size(v: View, lp: WindowManager.LayoutParams, room: Rect = display()) {
+        v.measure(View.MeasureSpec.makeMeasureSpec(room.width(), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(room.height(), View.MeasureSpec.AT_MOST))
         lp.width = v.measuredWidth
         lp.height = v.measuredHeight
     }
@@ -160,9 +160,9 @@ class Overlay(
     }
 
     /** Shows a window that takes touches; its rectangle is own before it shows (rule 5). Throws when it cannot be shown. */
-    private fun show(v: View, x: Int, y: Int, flags: Int, soft: Int = 0) {
+    private fun show(v: View, x: Int, y: Int, flags: Int, soft: Int = 0, room: Rect = display()) {
         val lp = params(flags).apply { softInputMode = soft }
-        size(v, lp)
+        size(v, lp, room)
         val s = Shown(lp)
         place(s, x, y)
         s.rect = predicted(s)
@@ -197,9 +197,9 @@ class Overlay(
     }
 
     /** Moves or resizes a shown window. Both places are own until it has moved. */
-    private fun move(v: View, x: Int, y: Int) {
+    private fun move(v: View, x: Int, y: Int, room: Rect = display()) {
         val s = shown[v] ?: return
-        size(v, s.lp)
+        size(v, s.lp, room)
         place(s, x, y)
         s.rect = Rect(s.rect).apply { union(predicted(s)) }
         publish()
@@ -230,8 +230,9 @@ class Overlay(
             s.off = null; s.odd = 0 // measured on the old display
             move(v, if (right) d.width() else s.lp.x * d.width() / old.width(), s.lp.y * d.height() / old.height())
         }
-        // The pill again, by its own rule: it must not land on Stop.
+        // The pill and the consent question again, by their own rules: they must not land on Stop.
         pill?.root?.let { r -> if (shown[r] != null) pillAt(r).let { move(r, it.x, it.y) } }
+        question?.root?.let { r -> if (shown[r] != null) questionRoom().let { room -> move(r, questionX(r, room), questionY(r, room), room) } }
         // The system moves the windows too while it turns, and can report an old place late: their real places once that is over.
         // ponytail: one re-measure after a fixed wait, and exact() catches a place that does not fit whenever a layout pass shows it.
         main.postDelayed({ if (!closed) shown.keys.toList().forEach(::exact) }, Tuning.REFIT_SETTLE_MS)
@@ -263,6 +264,16 @@ class Overlay(
         if (padded) { val p = dp(Tuning.PAD_DP); setPadding(p, p, p, p); background = panel() }
     }
 
+    /** A scrolling view never taller than `maxHeight()`: what does not fit a turned display scrolls. */
+    private inner class Scroller(private val maxHeight: () -> Int) : ScrollView(service) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val most = maxHeight().coerceAtLeast(dp(Tuning.TOUCH_DP))
+            val h = View.MeasureSpec.getSize(heightMeasureSpec)
+            val limit = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) most else minOf(h, most)
+            super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(limit, View.MeasureSpec.AT_MOST))
+        }
+    }
+
     private fun spaced() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         .apply { topMargin = dp(Tuning.PAD_DP / 2) }
 
@@ -289,7 +300,8 @@ class Overlay(
         shown.keys.toList().forEach(::hide)
         inkView?.let { runCatching { wm.removeViewImmediate(it) } }
         inkView = null
-        box = null; pill = null
+        box = null; pill = null; question = null
+        asking?.complete(false)
         publish()
     }
 
@@ -323,6 +335,8 @@ class Overlay(
     private var bubbleOn = true
     /** main. Tasks running now, each with its claim on Stop. */
     private var claims = 0
+    /** Stop shows now (any thread). */
+    @Volatile var stopShowing = false; private set
     /** main. Where the bubble was when it was last taken down. */
     private var lastAt: Point? = null
 
@@ -342,6 +356,7 @@ class Overlay(
         b.info.contentDescription = listOfNotNull("Freefall: ${state.name}", step, caption, "Tap to give a task").joinToString(". ")
         b.info.visibility = if (bubbleOn) View.VISIBLE else View.GONE
         b.stop.visibility = if (claims > 0) View.VISIBLE else View.GONE
+        stopShowing = claims > 0
         if (claims > 0) closeBox() // nothing of ours covers Stop
         val s = shown[b.root]
         if (!bubbleOn && claims == 0) {
@@ -398,6 +413,7 @@ class Overlay(
 
     private suspend fun claimOnMain(): (() -> Unit)? = withContext(Dispatchers.Main) {
         if (closed) return@withContext null
+        stopPressed = false // a new task: the last one's Stop is not this one's
         claims++
         if (failed || state == State.Done) { failed = false; state = State.Thinking; caption = null }
         render()
@@ -413,9 +429,16 @@ class Overlay(
 
     /** The user's Stop (the button, or Volume Down twice): a task still being set up is cancelled, then the session stops. */
     fun stopNow() {
+        // The consent question first: task() holds the service's lock while it is open, so stop()
+        // would wait for it. No is the answer, at once (rule 7).
+        stopPressed = true
+        asking?.complete(false)
         pending.forEach { it.cancel() }
         scope.launch { service.stop() }
     }
+
+    /** Stop was pressed since the latest task claimed it: a consent question still to come is no. */
+    @Volatile private var stopPressed = false
 
     // ---- the task box -------------------------------------------------------------------------
 
@@ -427,7 +450,10 @@ class Overlay(
     internal fun openBox() {
         // The box would cover Stop, and a task is running anyway.
         if (box != null || closed || claims > 0) return
-        val root = column()
+        val settings = Settings(service)
+        val content = column()
+        // On a turned display the box is taller than the screen: it scrolls.
+        val root = Scroller { display().height() - insets().y }.apply { background = panel(); addView(content) }
         val edit = EditText(service).apply {
             hint = "What should Freefall do?"
             contentDescription = "Task"
@@ -452,13 +478,14 @@ class Overlay(
         val whole = radio("Whole phone")
         val thisApp = radio("This app")
         val scopeGroup = RadioGroup(service).apply { contentDescription = "Scope"; addView(whole); addView(thisApp) }
-        modes.getValue(Mode.DryRun).isChecked = true // rule 1
-        whole.isChecked = true
         // Background acts only inside one app.
         modes.getValue(Mode.Background).setOnCheckedChangeListener { _, on ->
             if (on) thisApp.isChecked = true
             whole.isEnabled = !on; whole.alpha = if (on) 0.4f else 1f
         }
+        // Rule 1: Dry-run and Whole phone, unless the user chose other defaults in the app's settings.
+        (if (settings.thisApp) thisApp else whole).isChecked = true
+        modes.getValue(settings.mode).isChecked = true
         lateinit var b: Box
         val go = button("Go", GO) { go(b) }.apply { contentDescription = "Give the task" }
         b = Box(root, edit, modes, whole, thisApp, go)
@@ -468,10 +495,11 @@ class Overlay(
             addView(button("Close", GREY) { closeBox() }.apply { contentDescription = "Close the task box" },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
         }
-        root.addView(edit)
-        root.addView(modeGroup, spaced())
-        root.addView(scopeGroup, spaced())
-        root.addView(buttons, spaced())
+        content.background = null
+        content.addView(edit)
+        content.addView(modeGroup, spaced())
+        content.addView(scopeGroup, spaced())
+        content.addView(buttons, spaced())
         val d = display()
         try {
             // Focusable: it takes the keyboard while it is open, and only then.
@@ -524,6 +552,8 @@ class Overlay(
                 withTimeoutOrNull(Tuning.KEYBOARD_GONE_MS) {
                     while (service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) delay(50)
                 }
+                // Drive touches the screen for the user: only with their consent, given in the app.
+                if (mode == Mode.Drive && !service.driveConsent) throw IllegalStateException(DRIVE_OFF)
                 // Background acts only inside one app, whoever asks.
                 service.task(text, mode, thisApp || mode == Mode.Background, service.driveConsent)
             } catch (e: CancellationException) {
@@ -613,6 +643,99 @@ class Overlay(
         main.removeCallbacks(p.tick)
         hide(p.root)
         if (pill === p) pill = null
+    }
+
+    // ---- the consent question (rule 3, Phase 7) -----------------------------------------------
+
+    internal class Question(val root: View, val names: TextView, val allow: Button, val cancel: Button)
+    /** main */
+    internal var question: Question? = null; private set
+    /** The open question's answer (any thread): Stop answers it no. */
+    @Volatile private var asking: CompletableDeferred<Boolean>? = null
+    private val questionTurn = Mutex()
+    /** How long the question waits for an answer; [Tuning.CONSENT_WAIT_MS] (tests shorten it). */
+    @Volatile internal var consentWaitMs = Tuning.CONSENT_WAIT_MS
+
+    /**
+     * Asks before the first frame goes to companies the user has not allowed yet. No answer within
+     * [Tuning.CONSENT_WAIT_MS], Cancel, Back and Stop are no; so is a question that cannot be shown
+     * (it throws). Called inside [FreefallService.task], which holds the service's lock meanwhile:
+     * nothing here calls task() or stop().
+     */
+    suspend fun askConsent(all: List<String>, new: List<String>): Boolean = questionTurn.withLock {
+        val answer = CompletableDeferred<Boolean>()
+        asking = answer
+        var q: Question? = null
+        try {
+            if (stopPressed) return@withLock false
+            withContext(Dispatchers.Main) { q = openQuestion(all, new, answer) }
+            withTimeoutOrNull(consentWaitMs) { answer.await() } ?: false
+        } finally {
+            asking = null
+            withContext(NonCancellable + Dispatchers.Main) { q?.let(::closeQuestion) }
+        }
+    }
+
+    private fun openQuestion(all: List<String>, new: List<String>, answer: CompletableDeferred<Boolean>): Question {
+        check(!closed) { "the overlay is closed" }
+        val root = column()
+        val body = column(padded = false)
+        fun line(size: Float, bold: Boolean = false, words: String) = text(size, bold).apply { text = words; maxWidth = dp(Tuning.BOX_DP) }
+        body.addView(line(Tuning.TEXT_SP, true, "Allow Freefall to send your screen?"))
+        val names = line(Tuning.TEXT_SP, words = if (all.isEmpty()) "To no company: this model runs on the phone."
+            else all.joinToString("\n") { "• $it" + if (it in new) "  (new)" else "" })
+        body.addView(names, spaced())
+        body.addView(line(Tuning.SMALL_SP, words = "While a task runs, Freefall sends pictures of the screen and the text of apps to " +
+            (if (all.size == 1) "this company" else "these companies") + ", so that its model can choose the next step. " +
+            "Nothing is sent before you allow it. Password fields are blacked out."), spaced())
+        val allow = button("Allow", GO) { answer.complete(true) }.apply { contentDescription = "Allow sending the screen" }
+        val cancel = button("Cancel", GREY) { answer.complete(false) }.apply { contentDescription = "Do not send the screen" }
+        val row = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(allow)
+            addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
+        }
+        // The words scroll when the room is low (a turned display); the buttons always show.
+        // The row gets its own height outright and the scroller the weight, so when the window is short the
+        // scroller shrinks; measured in turn, the row came after the words and was left 0 high.
+        row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        val rowH = row.measuredHeight
+        root.addView(Scroller { questionRoom().height() - rowH - dp(Tuning.PAD_DP) * 3 }.apply { addView(body) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(row, spaced().apply { height = rowH })
+        val q = Question(root, names, allow, cancel)
+        val room = questionRoom()
+        size(root, params(0), room)
+        // Focusable, so Back comes to it (README, "Device facts"); Back is Cancel.
+        show(root, questionX(root, room), questionY(root, room), 0, room = room)
+        root.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { answer.complete(false) }
+        question = q
+        return q
+    }
+
+    /**
+     * Where the question may go, in screen pixels: the largest part of the screen beside or above or
+     * below the bubble that is wide enough, so it never covers Stop.
+     * ponytail: placed when it opens and when the display turns; a bubble dragged under it meanwhile is covered.
+     */
+    private fun questionRoom(): Rect {
+        val d = display(); val ins = insets(); val m = dp(Tuning.PAD_DP)
+        val all = Rect(ins.x, ins.y, d.width(), d.height())
+        val bub = shown[bubble.root]?.rect ?: return all
+        val wide = minOf(dp(Tuning.BOX_DP) + 2 * m, all.width())
+        return listOf(
+            Rect(all.left, all.top, bub.left - m, all.bottom), Rect(bub.right + m, all.top, all.right, all.bottom),
+            Rect(all.left, all.top, all.right, bub.top - m), Rect(all.left, bub.bottom + m, all.right, all.bottom),
+        ).filter { it.width() >= wide && it.height() > 0 }.maxByOrNull { it.height() } ?: all
+    }
+
+    /** Params x and y that put a window measured for `room` in its middle: the system adds [insets]. */
+    private fun questionX(v: View, room: Rect) = room.left + (room.width() - v.measuredWidth) / 2 - insets().x
+    private fun questionY(v: View, room: Rect) = room.top + (room.height() - v.measuredHeight) / 2 - insets().y
+
+    private fun closeQuestion(q: Question) {
+        hide(q.root)
+        if (question === q) question = null
     }
 
     // ---- hooks: main-thread state, posted ----------------------------------------------------
@@ -833,6 +956,7 @@ class Overlay(
 
     companion object {
         private const val TAG = "Freefall"
+        internal const val DRIVE_OFF = "Drive is off. Turn it on in the Freefall app, under Drive."
         private const val PANEL = 0xEE202124.toInt()
         private const val GO = 0xFF1A73E8.toInt()
         private const val GREY = 0xFF5F6368.toInt()

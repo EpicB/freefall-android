@@ -9,7 +9,8 @@ import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
 
 /** Plays the brain: answers session.create with a good proof, keeps what was sent, pushes commands. */
-class Brain(val token: String = "t".repeat(32)) : Transport {
+/** `provider` and `stt` are what session.created reports (they name the companies the consent question lists). */
+class Brain(val token: String = "t".repeat(32), private val provider: String = "fake:script", private val stt: String? = null) : Transport {
     private val ch = Channel<Incoming>(Channel.UNLIMITED)
     override val incoming = ch
     val texts: MutableList<String> = Collections.synchronizedList(mutableListOf())
@@ -19,7 +20,7 @@ class Brain(val token: String = "t".repeat(32)) : Transport {
         val m = JSONObject(text)
         if (m.getString("type") == "session.create") {
             val proof = Owner.proof(token, OWNER_BRAIN_ROLE, m.getJSONObject("data").getString("owner_nonce"))
-            push("session.created", """{"session":"s1","brain":"freefall/0.2","provider":"fake:script","decider":"fake","stt":null,"owner_proof":"$proof"}""")
+            push("session.created", """{"session":"s1","brain":"freefall/0.2","provider":"$provider","decider":"fake","stt":${stt?.let { "\"$it\"" }},"owner_proof":"$proof"}""")
         }
         return true
     }
