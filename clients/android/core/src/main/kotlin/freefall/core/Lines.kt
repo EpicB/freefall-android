@@ -14,7 +14,7 @@ import kotlin.math.round
 const val MAX_TYPE_CHARS = 2_000
 const val MAX_WAIT_MS = 10_000L
 const val MAX_OPEN_CHARS = 200
-const val MAX_LABEL_CHARS = 200 // MAX_POINT_CHARS in commands.py
+const val MAX_LABEL_CHARS = 120
 const val MAX_ELEMENT_ID = 100_000
 
 enum class Button { Left, Right, Middle }
@@ -124,12 +124,18 @@ private fun typed(text: String): String = when {
     else -> text
 }
 
-/** An optional label after a show line's numbers: quoted or as written. */
-private fun label(rest: String): String? {
-    val t = unquote(rest).takeIf { it.isNotBlank() } ?: return null
-    if (t.length > MAX_LABEL_CHARS) bad("label too long")
-    return t
+/** The optional label after a point: one quoted string, read as `_label` in commands.py reads it. */
+private fun label(tail: String): String? {
+    val t = tail.trim().removePrefix(":").trim()
+    if (t.isEmpty()) return null
+    if (!isQuoted(t)) bad("a label is one quoted string")
+    val text = unquote(t).split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    if (text.codePointCount(0, text.length) > MAX_LABEL_CHARS || text.any { it.isISOControl() }) bad("label too long")
+    return text.ifEmpty { null }
 }
+
+private const val NUM = "-?[0-9]+(?:\\.[0-9]+)?"
+private val POINT = Regex("^($NUM)[\\s,]+($NUM)(.*)$", RegexOption.DOT_MATCHES_ALL)
 
 /** `cmd+shift+t`, `ctrl + t`, `cmd++` (cmd and "+"). */
 private fun combo(rest: String): List<String> {
@@ -222,8 +228,10 @@ fun parseLine(input: String): Line {
             Line.Open(target)
         }
         "point" -> {
-            val (x, y) = int(next()) to int(next())
-            Line.Point(x, y, label(rest.replaceFirst(Regex("^-?[\\d.]+[\\s,]+-?[\\d.]+[\\s,]*"), "")))
+            // X Y right after the verb, then nothing or one quoted label. The brain reads anything
+            // else as an instruction for its own pointer lane, and never sends that here.
+            val m = POINT.find(rest) ?: bad("point needs X Y")
+            Line.Point(int(m.groupValues[1]), int(m.groupValues[2]), label(m.groupValues[3]))
         }
         "circle" -> Line.Circle(int(next()), int(next()), int(next())).also { if (t.hasNext()) bad("circle takes X Y R") }
         "arrow" -> Line.Arrow(int(next()), int(next()), int(next()), int(next())).also { if (t.hasNext()) bad("arrow takes X1 Y1 X2 Y2") }

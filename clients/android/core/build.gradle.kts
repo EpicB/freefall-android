@@ -25,6 +25,7 @@ tasks.test {
     inputs.dir(repoRoot.resolve("src/freefall")).withPropertyName("brain").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(repoRoot.resolve("protocol/freefall-protocol.v1.json")).withPropertyName("schema").withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(repoRoot.resolve("clients/scripts/fake_brain.py")).withPropertyName("fakeBrain").withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(repoRoot.resolve("clients/brain/lines/tests/fixtures/lines_cases.json")).withPropertyName("linesFixture").withPathSensitivity(PathSensitivity.RELATIVE)
     val tmp = layout.buildDirectory.dir("test-tmp").get().asFile
     doFirst { tmp.mkdirs() }
     systemProperty("java.io.tmpdir", tmp.path)

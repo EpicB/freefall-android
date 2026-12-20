@@ -43,7 +43,7 @@ class EmbeddedBrainTest {
     private var port = 0
     private val http = OkHttpClient()
     private val overrides = JSONObject()
-        .put("provider", "fake:demo").put("decider", "fake").put("stt", "fake:search")
+        .put("provider", "fake:demo").put("decider", "fake")
         .put("data_dir", context.cacheDir.resolve("brain-test").path).toString()
 
     @Before

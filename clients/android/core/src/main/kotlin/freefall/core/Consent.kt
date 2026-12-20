@@ -1,16 +1,12 @@
 package freefall.core
 
-import java.net.InetAddress
-
 /*
  * Who receives the screen and text, from `session.created`, as clients/core/src/disclosure.rs
  * names them, and the yes the user gives before the first frame (consent.rs).
  *
- * Difference from disclosure.rs: an Android session names the planner (`provider`) and the
- * safety check (`decider`) only, never `stt`. The brain hands audio to speech-to-text only
- * when a client sends audio (media kind 2, or `input.audio.end`); this client never does:
- * recognised speech goes out as text with `spoken: true` (Phase 8). Upgrade path: if this
- * client ever sends audio, name `stt` here (unless `voice_local`), as disclosure.rs does.
+ * Every service the brain reports is named, speech-to-text included. This client sends no
+ * audio (recognised speech goes out as text with `spoken: true`, Phase 8), and the brain in
+ * the app runs with speech-to-text off (android_brain.py), so there that job names nobody.
  */
 
 /** Specs that send nothing anywhere. */
@@ -62,11 +58,19 @@ private fun host(url: String): String {
     return authority.substringBefore(':')
 }
 
-private fun isLoopback(host: String): Boolean =
-    host.equals("localhost", ignoreCase = true) ||
-        // Only literal addresses: a name is never looked up here.
-        (host.isNotEmpty() && host.all { it.isDigit() || it == '.' || it == ':' || it in 'a'..'f' || it in 'A'..'F' } &&
-            runCatching { InetAddress.getByName(host).isLoopbackAddress }.getOrDefault(false))
+/**
+ * Is `host` this phone? `localhost` or a literal address, read here: a name is never looked
+ * up, so a name that resolves to this phone is still named, as in disclosure.rs.
+ * ponytail: of IPv6 only the spelling `::1`. Any other spelling of the loopback address is
+ * named, which only asks about a server that is the phone itself; parse IPv6 in full if
+ * that ever gets in the way.
+ */
+private fun isLoopback(host: String): Boolean {
+    if (host.lowercase() == "localhost" || host == "::1") return true
+    val octets = host.split('.')
+    return octets.size == 4 && octets[0] == "127" &&
+        octets.all { o -> o.length in 1..3 && o.all { it in '0'..'9' } && o.toInt() <= 255 && (o.length == 1 || o[0] != '0') }
+}
 
 /** Who `spec` sends data to; null when it stays on the phone. `baseUrl`: a self-hosted vendor's address. */
 fun recipient(spec: String, baseUrl: (String) -> String? = { null }): String? {
@@ -91,9 +95,13 @@ fun recipient(spec: String, baseUrl: (String) -> String? = { null }): String? {
     return if (routed != null && routed != c) "$c ($routed model)" else c
 }
 
-/** The hosted services of an Android session: planner and safety check (see the note above). */
+/**
+ * The hosted services of a session, in the order of the brain's jobs: planner, safety check,
+ * speech-to-text. A job the brain does not report may leave the phone, so it is named as
+ * unknown. Speech-to-text the brain says it keeps to itself (`voice_local`) is not a job.
+ */
 fun recipients(created: SessionCreated, baseUrl: (String) -> String? = { null }): List<String> =
-    listOf(created.provider, created.decider).mapNotNull { spec ->
+    listOf(created.provider, created.decider, if (created.voiceLocal == true) "off" else created.stt).mapNotNull { spec ->
         if (spec == null) "an unknown service" else recipient(spec, baseUrl)
     }.distinct()
 

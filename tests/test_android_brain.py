@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 
 import pytest
+from websockets.asyncio.client import connect
+from ws_test_server import owner_fields
 
 from freefall.providers import _http
 
@@ -18,9 +20,7 @@ import android_brain  # noqa: E402
 
 @pytest.fixture
 def overrides(tmp_path):
-    yield json.dumps(
-        {"provider": "fake:demo", "decider": "fake", "stt": "fake:search", "data_dir": str(tmp_path)}
-    )
+    yield json.dumps({"provider": "fake:demo", "decider": "fake", "data_dir": str(tmp_path)})
     android_brain.stop()  # nothing keeps running when an assertion fails
 
 
@@ -52,3 +52,23 @@ def test_start_refuses_a_short_or_missing_owner_token(overrides, token):
     # Loopback is open to every app on the phone: no token would mean no owner check at all.
     with pytest.raises(ValueError):
         android_brain.start(token, overrides)
+
+
+def test_speech_to_text_is_off_whatever_the_settings_ask_for(overrides):
+    # The phone turns speech into text itself and sends no audio. The app's consent names the
+    # services in session.created, so a speech service the brain never uses must not be there.
+    token = "a" * 32
+    asked = {**json.loads(overrides), "stt": "openai:gpt-4o-mini-transcribe"}
+    port = android_brain.start(token, json.dumps(asked))
+
+    async def created():
+        async with connect(f"ws://127.0.0.1:{port}/v1/session", open_timeout=5) as ws:
+            data = {"modes": ["dry-run"], "platform": "android", **owner_fields(token)}
+            await ws.send(json.dumps({"type": "session.create", "data": data}))
+            async with asyncio.timeout(5):
+                return json.loads(await ws.recv())
+
+    answer = asyncio.run(created())
+    assert answer["type"] == "session.created"
+    assert answer["data"]["stt"] == "off"
+    assert answer["data"]["provider"] == "fake:demo"  # the other settings are kept

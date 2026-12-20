@@ -1,5 +1,6 @@
 package freefall.core
 
+import java.nio.ByteBuffer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -13,6 +14,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -84,13 +87,49 @@ class SessionTest {
     }
 
     @Test
-    fun consentNamesPlannerAndCheckButNotSpeech() = runTest {
+    fun rule3_consentNamesEveryServiceTheBrainReports() = runTest {
         started()
-        assertEquals(listOf(listOf("Anthropic")), hooks.asked) // stt "openai:whisper" is not named
-        assertEquals(setOf("Anthropic"), store.names)
+        // FakeBrain reports planner anthropic, safety check fake (offline), speech-to-text openai.
+        assertEquals(listOf(listOf("Anthropic", "OpenAI")), hooks.asked)
+        assertEquals(setOf("Anthropic", "OpenAI"), store.names)
         val again = FakeBrain()
         Session(SessionConfig(again.token, 1080, 2400), again, capture, ax, input, hooks, store, backgroundScope).start()
         assertEquals(1, hooks.asked.size, "known names are not asked again")
+        val other = FakeBrain(provider = "openrouter:google/gemini-2.5-flash")
+        Session(SessionConfig(other.token, 1080, 2400), other, capture, ax, input, hooks, store, backgroundScope).start()
+        assertEquals(listOf("OpenRouter (Google model)", "OpenAI"), hooks.asked.last(), "a new name asks again")
+    }
+
+    /** The names disclosure.rs gives, on the cases of its own tests. */
+    @Test
+    fun rule3_recipientNamesFollowTheReference() {
+        fun made(provider: String?, decider: String?, stt: String?, voiceLocal: Boolean? = null) =
+            recipients(SessionCreated("s", "freefall/0.2", provider, decider, stt, voiceLocal))
+        assertEquals(listOf("Anthropic", "OpenAI"), made("anthropic:claude-x", "openai:gpt-x", "openai:gpt-4o-mini-transcribe", false))
+        assertEquals(emptyList(), made("ollama:qwen3", "local", "off"))
+        assertEquals(listOf("Anthropic"), made("anthropic:claude-x", "local", "openai:whisper-1", voiceLocal = true))
+        assertEquals(listOf("Anthropic", "an unknown service"), made("anthropic:claude-x", "local", null), "a brain that names no speech-to-text")
+        assertEquals(listOf("an unknown service"), made(null, null, "off"))
+        mapOf(
+            "structured:openrouter:google/gemini-2.5-flash" to "OpenRouter (Google model)",
+            "jev:openrouter:typesafe/jev-1.14" to "OpenRouter",
+            "jev" to "TypeSafe",
+            "groq:whisper-large-v3" to "Groq",
+            "someco:model" to "someco",
+            "whisper-local" to null, "parakeet:v3" to null, "canary:180m-flash" to null, "whisper:small" to null, "off" to null, "fake:demo" to null,
+        ).forEach { (spec, name) -> assertEquals(name, recipient(spec), spec) }
+        // A server the user runs is named unless its address is this phone. A name is never looked up.
+        fun at(url: String): (String) -> String? = { url }
+        assertEquals(null, recipient("nemotron"))
+        assertEquals(null, recipient("ollama:qwen3", at("http://127.0.0.1:11434")))
+        assertEquals(null, recipient("ollama:qwen3", at("http://LocalHost:11434/v1")))
+        assertEquals(null, recipient("vllm:x", at("http://[::1]:8000/v1")))
+        assertEquals("the Nemotron server at gpu-box.lan", recipient("nemotron", at("http://gpu-box.lan:8000/v1")))
+        assertEquals("the Ollama server at abc.de", recipient("ollama:x", at("http://abc.de:11434")))
+        assertEquals("the Ollama server at 127.0.0.1.example.com", recipient("ollama:x", at("http://127.0.0.1.example.com")))
+        assertEquals("the Ollama server at 127.1", recipient("ollama:x", at("http://127.1:11434")), "not a literal address as the reference reads them")
+        assertEquals("the Ollama server at evil.example", recipient("ollama:x", at("http://127.0.0.1@evil.example/")))
+        assertEquals("the OpenAI-compatible server set in the brain's config", recipient("openai-compatible:x"))
     }
 
     @Test
@@ -130,6 +169,29 @@ class SessionTest {
     }
 
     @Test
+    fun rule6_stopAnswersAnOpenQuestionWithNo() = runTest {
+        var shownFor = 0.0
+        var takenDown = false
+        hooks.confirmAnswer = { _, seconds -> shownFor = seconds; try { awaitCancellation() } finally { takenDown = true } }
+        val s = started(Mode.Background, "Fixture")
+        brain.push("confirm.request", """{"confirm_id":"k1","summary":"Send?","countdown_s":30}""")
+        brain.commands("click 10 10")
+        runCurrent()
+        assertEquals(10.0, shownFor, "the pill is told how long the user really has")
+        s.stop()
+        assertTrue(takenDown, "Stop takes the pill down")
+        assertEquals(0L, testScheduler.currentTime, "the no does not wait for the countdown")
+        assertFalse(brain.of("confirm.reply").single()["approved"]!!.jsonPrimitive.boolean)
+        assertTrue(input.performed.isEmpty())
+        // The next request gets its questions as before.
+        hooks.confirmAnswer = { _, _ -> true }
+        s.sendText("again")
+        brain.push("confirm.request", """{"confirm_id":"k2","summary":"Send?","countdown_s":5}""")
+        advanceUntilIdle()
+        assertEquals(listOf(false, true), brain.of("confirm.reply").map { it["approved"]!!.jsonPrimitive.boolean })
+    }
+
+    @Test
     fun rule7_stopInterruptsAWaitAndRefusesWhatFollows() = runTest {
         val s = started(Mode.Background, "Fixture")
         brain.commands("wait 5000", "click 1 1")
@@ -146,6 +208,31 @@ class SessionTest {
         assertEquals("bad_command: stopped by the user", err("late"))
         assertFalse(s.captureOnce(), "no frames after Stop")
         assertTrue(input.performed.isEmpty())
+    }
+
+    @Test
+    fun rule7_aFrameBeingReadWhenStopComesIsNotSent() = runTest {
+        val s = started(Mode.Background, "Fixture")
+        capture.during = { s.stop() }
+        assertFalse(s.captureOnce())
+        assertEquals(2, capture.grabs)
+        assertEquals(1, brain.binaries.size, "only the frame from before Stop")
+    }
+
+    /** The brain counts a frame as showing an input when its `captured` is not before the result's `at`. */
+    @Test
+    fun captureAndResultTimesAreInTheOrderTheBrainNeeds() = runTest {
+        val s = started(Mode.Background, "Fixture")
+        input.during = { s.captureOnce() } // a frame taken while the gesture is still on its way
+        brain.commands("click 5 5")
+        advanceUntilIdle()
+        val frameTs = brain.binaries.map { ByteBuffer.wrap(it).getDouble(1) }
+        val captured = brain.of("media.frame.meta").map { it["captured"]!!.jsonPrimitive.double }
+        assertEquals(2, captured.size)
+        // The brain drops a `captured` that is later than the frame's own ts.
+        assertTrue(captured.zip(frameTs).all { (c, ts) -> c <= ts }, "$captured $frameTs")
+        // The frame taken during the gesture must not count as showing it.
+        assertTrue(captured[1] < brain.results().single()["at"]!!.jsonPrimitive.double)
     }
 
     @Test
@@ -191,6 +278,7 @@ class SessionTest {
         brain.wrongProof = true
         val s = session()
         assertFailsWith<SessionRefused> { s.start() }
+        s.stop() // not even a Stop is reported to it
         assertEquals(listOf("session.create"), brain.texts.map(::type))
         assertTrue(hooks.asked.isEmpty())
         assertEquals(0, capture.grabs)
@@ -220,10 +308,17 @@ class SessionTest {
         advanceUntilIdle()
         assertEquals<String?>(null, err("a"))
         assertEquals(listOf<Pair<AxAction, String?>>(AxAction.Insert to "Jev"), ax.acts.toList())
-        ax.nodes = listOf(send.copy(rect = listOf(100, 900, 200, 80)))
+        // The third place still holds a button, but not the one the model saw: it moved, then another took its place.
+        fun screen(third: AxNode) = listOf(AxNode("document", rect = listOf(0, 0, 1080, 2400), children = listOf(field, third)))
+        ax.nodes = screen(send.copy(rect = listOf(100, 900, 200, 80)))
         brain.push("computer.commands", """{"cmds":[{"cmd_id":"b","line":"press #3","seq":1,"element":{"table":"t1","n":3}}]}""")
         advanceUntilIdle()
         assertEquals("stale_target", err("b"))
+        ax.nodes = screen(send.copy(title = "Delete"))
+        brain.push("computer.commands", """{"cmds":[{"cmd_id":"c","line":"press #3","seq":1,"element":{"table":"t1","n":3}}]}""")
+        advanceUntilIdle()
+        assertEquals("stale_target", err("c"))
+        assertEquals(1, ax.acts.size, "nothing was pressed")
     }
 
     @Test
@@ -234,6 +329,27 @@ class SessionTest {
         val tables = brain.of("ax.elements")
         assertEquals(2, tables.size)
         assertTrue(tables[1]["unchanged"]!!.jsonPrimitive.boolean)
+    }
+
+    @Test
+    fun anElementQueryGetsOnlyTheTargetsElementsAndNothingAfterStop() = runTest {
+        ax.nodes = listOf(
+            AxNode("button", title = "Send", rect = listOf(100, 500, 200, 80)),
+            AxNode("button", title = "Other app", ofTarget = false, rect = listOf(0, 0, 50, 50)),
+        )
+        val s = started(Mode.Background, "Fixture")
+        brain.push("ax.query", """{"query_id":"q1"}""")
+        advanceUntilIdle()
+        val first = brain.of("ax.result").single()
+        assertEquals(listOf("Send"), first["elements"]!!.jsonArray.map { it.jsonObject["title"]!!.jsonPrimitive.content })
+        assertEquals("Fixture", first["app"]!!.jsonPrimitive.content)
+        assertEquals(listOf(1080, 2400), first["frame"]!!.jsonArray.map { it.jsonPrimitive.int })
+        s.stop()
+        brain.push("ax.query", """{"query_id":"q2"}""")
+        advanceUntilIdle()
+        val second = brain.of("ax.result").last()
+        assertEquals("q2", second["query_id"]!!.jsonPrimitive.content)
+        assertTrue(second["elements"]!!.jsonArray.isEmpty() && "frame" !in second, "$second")
     }
 
     @Test

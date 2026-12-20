@@ -100,7 +100,9 @@ class FakeBrain(
 
 class FakeCapture(var frame: Frame? = Frame(byteArrayOf(1, 2, 3), 1080, 2400, listOf(0.0, 0.0, 1080.0, 2400.0))) : Capture {
     var grabs = 0
-    override suspend fun grab(): Frame? { grabs++; return frame }
+    /** Runs while the screen is being read. */
+    var during: suspend () -> Unit = {}
+    override suspend fun grab(): Frame? { grabs++; during(); return frame }
 }
 
 class FakeAx(var nodes: List<AxNode> = emptyList()) : Accessibility {
@@ -116,8 +118,11 @@ class FakeAx(var nodes: List<AxNode> = emptyList()) : Accessibility {
 class FakeInput(var interrupt: Boolean = false, var takesMs: Long = 0) : Input {
     override val name = "accessibility"
     val performed: MutableList<Pair<Gesture, Mode>> = Collections.synchronizedList(mutableListOf())
+    /** Runs while the gesture is on its way. */
+    var during: suspend () -> Unit = {}
     override suspend fun perform(gesture: Gesture, mode: Mode): String {
         if (takesMs > 0) delay(takesMs)
+        during()
         if (interrupt) throw UserInterrupted()
         performed += gesture to mode
         return "ax-tap"

@@ -1,10 +1,19 @@
 package freefall.core
 
+import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 class WireTest {
     @Test
@@ -65,6 +74,81 @@ class LinesTest {
         assertEquals(Line.FocusElement(4), parseLine("focus #4"))
         assertEquals(Line.Open("https://x.org"), parseLine("open \"https://x.org\""))
         listOf("", "clack 1 2", "click 1", "wait 20000", "type", "press #0", "click #1 right", "type #1 x", "click 1e3 2").forEach(::bad)
+    }
+
+    /**
+     * The brain's safety gate judges the brain's reading of a line, and the
+     * wire carries the line as the model wrote it. So for every line of
+     * upstream's parser fixture that the brain accepts, this parser reads the
+     * same thing or refuses the line: a different reading would be an action
+     * that nobody checked. And it refuses no plainly written line of a verb
+     * the phone handles, because a refusal ends the task.
+     */
+    @Test
+    fun everyFixtureLineIsReadAsTheBrainReadsItOrRefused() {
+        val cases = Json.parseToJsonElement(File(repo, "clients/brain/lines/tests/fixtures/lines_cases.json").readText())
+            .jsonObject["lines"]!!.jsonArray
+        val differs = mutableListOf<String>()
+        val refusedPlain = mutableListOf<String>()
+        var same = 0
+        for (c in cases) {
+            // `k`: a brain hosted on Windows, which reads Delete as forward delete. The phone's brain never is.
+            if (c.jsonObject["k"]!!.jsonPrimitive.boolean) continue
+            val o = c.jsonObject["o"] as? JsonObject ?: continue
+            val verb = (o["verb"] as? JsonPrimitive)?.content ?: continue // refused by the brain: never on the wire
+            val raw = o["raw"]!!.jsonPrimitive.content
+            val a = o["args"]!!.jsonObject
+            fun n(k: String) = a[k]!!.jsonPrimitive.int
+            fun s(k: String) = (a[k] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val expected: Any? = when (verb) {
+                "move" -> Line.Move(n("x"), n("y"))
+                "click" -> Line.Click(n("x"), n("y"), Button.valueOf(s("button")!!.replaceFirstChar(Char::uppercase)), n("count"))
+                "double" -> Line.Double(n("x"), n("y"))
+                "drag" -> Line.Drag(n("x1"), n("y1"), n("x2"), n("y2"))
+                "scroll" -> Line.Scroll(n("x"), n("y"), n("dx"), n("dy"))
+                "type" -> Line.Type(s("text")!!)
+                "open" -> Line.Open(s("text")!!)
+                "wait" -> Line.Wait(n("ms").toLong())
+                "el_press" -> Line.PressElement(n("el"))
+                "el_focus" -> Line.FocusElement(n("el"))
+                "el_type" -> Line.TypeElement(n("el"), s("text")!!)
+                // Without a label the brain names the element itself; the line stays bare, as for the Mac app.
+                "el_point" -> Line.PointElement(n("el"), s("label").takeUnless { raw.matches(Regex("point #\\d+")) })
+                "point_at" -> Line.Point(n("x"), n("y"), s("label")?.ifEmpty { null })
+                "inspect", "say", "done", "note", "task" -> Line.NoInput(verb)
+                // The four marks a client without `draw` gets, in their plain form only.
+                "circle" -> if (a.keys == setOf("x", "y", "r")) Line.Circle(n("x"), n("y"), n("r")) else null
+                "arrow" -> if (a.keys == setOf("x1", "y1", "x2", "y2")) Line.Arrow(n("x1"), n("y1"), n("x2"), n("y2")) else null
+                "highlight" -> Line.Highlight(n("x"), n("y"), n("w"), n("h"))
+                "clear" -> if (a.isEmpty()) Line.Clear else null
+                // Only the keys a phone has act, so compare what would be pressed.
+                "press" -> when (a["keys"]!!.jsonArray.map { it.jsonPrimitive.content }) {
+                    listOf("escape") -> Key.Back
+                    listOf("home") -> Key.Home
+                    listOf("return") -> Key.Return
+                    listOf("delete") -> Key.Delete
+                    else -> "no key"
+                }
+                "hold", "release" -> verb // refused when it runs, whatever it names
+                else -> null // a line this client never receives: it must refuse it
+            }
+            val line = try {
+                parseLine(raw)
+            } catch (_: BadLine) {
+                if (expected != null && raw.all { it in ' '..'~' }) refusedPlain += raw
+                continue
+            }
+            val got: Any = when (line) {
+                is Line.Press -> androidKey(line.keys) ?: "no key"
+                is Line.Hold -> "hold"
+                is Line.Release -> "release"
+                else -> line
+            }
+            if (expected == got) same++ else differs += "$raw -> $got, the brain: $verb $a"
+        }
+        assertEquals(emptyList(), differs.take(20), "${differs.size} lines read differently")
+        assertEquals(emptyList(), refusedPlain.distinct().take(20), "${refusedPlain.size} plain lines refused")
+        assertTrue(same > 10_000, "only $same fixture lines were compared")
     }
 
     @Test

@@ -80,6 +80,8 @@ class Session(
     private val queue = ArrayDeque<WireCommand>()
     private var worker: Job? = null
     private val pendingConfirms = MutableStateFlow(0)
+    /** Parent of the confirmation questions still up, so Stop can answer them all with no. */
+    private var asking: Job = SupervisorJob(job)
 
     private fun now() = (System.nanoTime() - t0) / 1e9
 
@@ -139,10 +141,15 @@ class Session(
 
     /**
      * Capture and send one frame, then the target's element table. Returns whether a frame
-     * went out. Phase 4 calls it on screen changes and on a heartbeat while a task runs.
+     * went out. Phase 4 calls it on screen changes and on a heartbeat while a task runs,
+     * from one loop: two captures at once could send their frames out of order.
      */
     suspend fun captureOnce(): Boolean = withContext(confined) {
         if (!consented || closed || stopped) return@withContext false
+        // Stamped before the grab (session.rs). The brain drops a `captured` later than the
+        // frame's own ts, and counts a frame as showing an input only when it was taken
+        // at or after the input's `at`.
+        val captured = now()
         val frame = capture.grab() ?: return@withContext false
         val m = Mapping(frame.region, frame.width, frame.height)
         // No tree, no frame: a frame without its table could show what the table would have dropped.
@@ -153,6 +160,8 @@ class Session(
         } catch (_: Exception) {
             return@withContext false
         }
+        // Stop or the end came while the screen was being read: this frame stays here.
+        if (closed || stopped) return@withContext false
         val s = ++seq
         transport.sendBinary(mediaFrame(MEDIA_SCREEN_FRAME, now(), s, frame.jpeg))
         val bound = cfg.targetApp != null
@@ -160,7 +169,7 @@ class Session(
             "media.frame.meta", FrameMeta.serializer(),
             FrameMeta(
                 seq = s, width = frame.width, height = frame.height, scale = frame.width / frame.region[2],
-                region = frame.region.takeIf { bound }, windows = frame.windows.takeIf { bound }, captured = now(),
+                region = frame.region.takeIf { bound }, windows = frame.windows.takeIf { bound }, captured = captured,
             ),
         )
         frames.addLast(s to m)
@@ -187,8 +196,15 @@ class Session(
     /** The user's Stop (button, double Volume Down, a spoken "stop"). */
     suspend fun stop() = withContext(confined) {
         stopped = true
+        // Rule 8: a brain that has not proved the token is told nothing, not even a Stop.
+        if (session == null || closed) return@withContext
         worker?.cancelAndJoin()
         drop(NackScope.Escape)
+        // Rule 6: a question still up is answered no, and its pill comes down (the hook is cancelled).
+        // One that arrives meanwhile goes under the new parent and is answered no at once.
+        val up = asking
+        asking = SupervisorJob(job)
+        up.cancelAndJoin()
     }
 
     /** End the session; it cannot be reopened. */
@@ -231,7 +247,7 @@ class Session(
                 queue.addAll(e.v.cmds)
                 if (worker?.isActive != true) worker = ss.launch { runQueue() }
             }
-            is BrainEvent.Confirm -> ss.launch { confirm(e.v) }
+            is BrainEvent.Confirm -> ss.launch(asking) { confirm(e.v) }
             is BrainEvent.Ink -> hooks.ink(Ink.Draw(e.v, frames.lastOrNull()?.second))
             is BrainEvent.Said -> hooks.say(e.v.text)
             is BrainEvent.Task -> hooks.task(e.v)
@@ -240,22 +256,27 @@ class Session(
         }
     }
 
-    /** Rule 6: only an answer the user gave in time approves. */
+    /**
+     * Rule 6: only an answer the user gave in time approves. No answer in time, a question
+     * that cannot be shown, and Stop are all a no. The hook is told how long the user really has.
+     */
     private suspend fun confirm(r: ConfirmRequest) {
         pendingConfirms.value++
-        val approved = try {
+        var approved = false
+        try {
             val waitMs = min((r.countdownS * 1000).toLong(), CONFIRM_MAX_WAIT_MS).coerceAtLeast(0)
-            !stopped && (withTimeoutOrNull(waitMs) { yesOrNo { hooks.confirm(r.summary, r.countdownS) } } ?: false) && !stopped
+            approved = !stopped && (withTimeoutOrNull(waitMs) { yesOrNo { hooks.confirm(r.summary, waitMs / 1000.0) } } ?: false) && !stopped
         } finally {
             pendingConfirms.value--
+            // Also when Stop cancelled the question: the brain gets its no at once.
+            if (!closed) send("confirm.reply", ConfirmReply.serializer(), ConfirmReply(r.confirmId, approved))
         }
-        send("confirm.reply", ConfirmReply.serializer(), ConfirmReply(r.confirmId, approved))
     }
 
-    /** Only the bound target's elements; without one, nothing. */
+    /** Only the bound target's elements; without a target, before a frame or after Stop, nothing (session.rs). */
     private suspend fun answerQuery(q: AxQuery) {
-        val m = frames.lastOrNull()?.second
-        val elements = if (cfg.targetApp == null || m == null) emptyList() else try {
+        val m = frames.lastOrNull()?.second?.takeIf { cfg.targetApp != null && !stopped }
+        val elements = if (m == null) emptyList() else try {
             elementTable(ax.tree(), m).first.map { it.element }
         } catch (e: CancellationException) {
             throw e
@@ -295,7 +316,10 @@ class Session(
     }
 
     private suspend fun execute(c: WireCommand): CommandResult = try {
-        CommandResult(c.cmdId, true, now(), observed = run(c))
+        val observed = run(c)
+        // `at` is when the input had been posted, so it is read after the command ran (session.rs):
+        // a frame captured while the gesture was still on its way must not count as showing it.
+        CommandResult(c.cmdId, true, now(), observed = observed)
     } catch (e: CancellationException) {
         throw e
     } catch (e: UserInterrupted) {

@@ -17,13 +17,21 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr
 ## `:core` (phase 3)
 
 Plain Kotlin, no Android: the protocol and the session logic. `./gradlew :core:test` runs on the PC
-in about 7 s. It needs the repo venv (`.venv/bin/python` at the repo root; Gradle passes it as
-`FREEFALL_PYTHON`); without it the tests fail, they never skip.
+in about 10 s (39 tests). It needs the repo venv (`.venv/bin/python` at the repo root; Gradle passes
+it as `FREEFALL_PYTHON`); without it the tests fail, they never skip.
 
 - `Protocol.kt`: wire types, envelope, `>BdI` media header, owner proof (HMAC-SHA256).
 - `Lines.kt`: the line parser (lines.rs plus the show lines `point`, `circle`, `arrow`, `highlight`, `clear`).
+  `LinesTest` reads all 20,609 lines of the brain's own parser fixture
+  (`clients/brain/lines/tests/fixtures/lines_cases.json`): each is read as the brain reads it, or
+  refused. A line the brain accepts in an odd spelling and the phone refuses ends that task with
+  `bad_command`; the phone never reads a line differently from the brain.
 - `Elements.kt`: frame-to-screen mapping, element table and its privacy rules.
-- `Consent.kt`: recipient names (provider and decider; never `stt`, as this client sends no audio) and the consent gate.
+- `Consent.kt`: the consent gate and the names it shows: the planner, the safety check and the
+  speech-to-text service as `session.created` reports them (speech-to-text not when `voice_local`
+  is true). A job the brain does not report is named "an unknown service". A self-hosted server is
+  left out only when its address is `localhost`, `127.x.y.z` or `::1`, read from the text: a name
+  is never looked up.
 - `Device.kt`: the three device interfaces (`Capture`, `Accessibility`, `Input`), `Hooks` for the UI, and the loopback `Transport`.
 - `Session.kt`: one single-use session: create, proof both ways, consent, frames, tables, commands, confirmations, Stop, mode checks.
 
@@ -44,7 +52,20 @@ Notes for later phases:
   `captureOnce()` on screen changes and a heartbeat while a task runs, `sendText()`, `stop()` and `close()`.
 - Coordinates handed to `:core` (node rects, frame region) are screen pixels; `:core` converts.
 - A gesture the user interrupts throws `UserInterrupted`; a device refusal throws `DeviceError(code)`.
-- Start the embedded brain with `stt: "off"` (phase 7): nothing on Android sends audio.
+- Call `captureOnce()` from one loop: two captures at once could send their frames out of order.
+  It stamps `captured` before it asks for the picture, and a command's `at` after the gesture has
+  ended. The brain needs that order to tell whether a frame shows the result of an input.
+- `Input.perform` and `Hooks.confirm` are cancelled by Stop and by the end of the session.
+  Cancelling must stop the gesture and take the pill down. The second argument of `confirm` is the
+  time the user really has (the brain's countdown, 10 s at most).
+- Stop answers every question still up with no, reports the dropped commands, and sends no frame
+  until the next `sendText`. Before the brain has proved the token, Stop tells it nothing.
+- The embedded brain always runs with speech-to-text off: `android_brain.start` sets `stt: "off"`
+  whatever its overrides say (`tests/test_android_brain.py` checks it). The phone turns speech into
+  text itself and sends no audio, so `session.created` names no speech service and the consent
+  lists none. Keep it that way when phase 7 adds the settings.
+- Rule tests so far are named `rule1_`, `rule2_`, `rule3_`, `rule6_`, `rule7_` and `rule8_` in
+  `SessionTest` and `RealBrainTest`. Rules 4, 5, 9, 10 and 11 get theirs in the device phases.
 
 ## Test emulator
 
@@ -100,7 +121,8 @@ passes in the third command. Later phases must add no failures.
 
 `./brain-checks.sh` gives the same numbers. With the Android platform tests of phase 1 the Python
 suite stands at 5221 passed, 49 skipped; the two cargo lines are unchanged. Phase 2 adds the 6
-tests of `tests/test_android_brain.py`, which run `android_brain.py` on the PC.
+tests of `tests/test_android_brain.py`, which run `android_brain.py` on the PC, and phase 3 a
+seventh (speech-to-text is off): 5228 passed, 49 skipped.
 
 Two tests measure wall-clock time: that release test and its Python twin,
 `tests/test_gate_backtracking.py`. Each failed once here while other programs kept the machine busy

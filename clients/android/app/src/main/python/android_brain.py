@@ -22,13 +22,18 @@ _thread = None
 def start(owner_token, overrides_json="{}"):
     """Serves on a free loopback port and returns it. `owner_token` is the app's
     random token for this start (at least 32 characters): only a session that
-    proves it is served. `overrides_json`: a JSON object for load_config."""
+    proves it is served. `overrides_json`: a JSON object for load_config; its
+    `stt` is ignored."""
     global _loop, _server, _thread
     if _server is not None:
         raise RuntimeError("the brain is already running")
     if not isinstance(owner_token, str) or len(owner_token) < 32:
         raise ValueError("owner token must be at least 32 characters")
-    hub = Hub(load_config(overrides=json.loads(overrides_json)), owner_token=owner_token)
+    # The phone turns speech into text itself and sends no audio, so speech-to-text is off
+    # whatever the settings say: session.created names no speech service, the app's consent
+    # screen lists none, and audio sent anyway is refused before it goes anywhere.
+    config = load_config(overrides={**json.loads(overrides_json), "stt": "off"})
+    hub = Hub(config, owner_token=owner_token)
     loop = asyncio.new_event_loop()
 
     def run():

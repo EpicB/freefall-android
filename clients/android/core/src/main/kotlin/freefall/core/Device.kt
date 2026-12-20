@@ -100,7 +100,11 @@ interface Hooks {
     fun error(code: String, message: String) {}
     fun ink(mark: Ink) {}
 
-    /** The confirmation pill. The session gives up after min(countdown, 10 s): no. Throwing (cannot show) is no. */
+    /**
+     * The confirmation pill. `countdownS` is how long the user really has: the brain's countdown,
+     * 10 s at most. After that, and on Stop, the session answers no and cancels this call, which
+     * must take the pill down. Throwing (cannot show) is no.
+     */
     suspend fun confirm(summary: String, countdownS: Double): Boolean = false
 
     /** The consent question: `all` recipients, `new` the ones not accepted before. Throwing is no. */
