@@ -308,6 +308,45 @@ class AppShellTest {
         assertNull("asked again", main { ov.question })
     }
 
+    /**
+     * Rule 3, with the brain's own safety checker (the other tests name a fake one): the checker's
+     * company has no key in the app, so the brain checks offline and the question names the chosen
+     * provider alone, on one line.
+     */
+    @Test fun rule3_theQuestionNamesOnlyTheChosenProvider() = withScope { scope ->
+        default()
+        s.brainConfig = JSONObject().put("data_dir", ctx.cacheDir.resolve("brain-test").path).toString()
+        assertEquals("openrouter", Settings(ctx).provider)
+        val call = scope.async { runCatching { s.task("search for Jev", Mode.DryRun) } }
+        val q = question()
+        val names = main { q.names.text.toString() }
+        assertTrue(names, names.startsWith("• OpenRouter") && '\n' !in names)
+        tap(q.cancel)
+        call.within(30_000)
+        noQuestion()
+    }
+
+    /** Rule 3: an Allow as the question appears (a second tap on Go, say) is not a yes; one after the settle time is. */
+    @Test fun rule3_anAllowAsTheQuestionAppearsIsNotCounted() = withScope { scope ->
+        val over = java.util.concurrent.atomic.AtomicBoolean()
+        Device.onMain {
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            // Clicks Allow in the main thread's first turn after the question is there.
+            main.post(object : Runnable { override fun run() { if (!over.get()) ov.question?.allow?.performClick() ?: main.post(this) } })
+        }
+        try {
+            val j = scope.async { ov.askConsent(listOf("OpenRouter"), listOf("OpenRouter")) }
+            val q = question() // not there, when the click at once was a yes
+            Thread.sleep(Tuning.CONFIRM_SETTLE_MS + 200)
+            assertFalse("an Allow at once was counted", j.isCompleted)
+            tap(q.allow)
+            assertTrue(j.within())
+            noQuestion()
+        } finally {
+            over.set(true)
+        }
+    }
+
     /** Rule 3: Cancel, Back, no answer and Stop are each a no, and the question closes. */
     @Test fun rule3_cancelBackNoAnswerAndStopAreNo() = withScope { scope ->
         fun ask() = scope.async { ov.askConsent(listOf("OpenRouter"), listOf("OpenRouter")) }
@@ -370,6 +409,19 @@ class AppShellTest {
         val ev = { at: Long -> android.view.KeyEvent(at, at, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_VOLUME_DOWN, 0) }
         assertFalse(s.onKeyEvent(ev(t0)))
         assertFalse(s.onKeyEvent(ev(t0 + Tuning.DOUBLE_PRESS_MS / 3)))
+    }
+
+    /** Rule 7: a Stop pressed while the task was still being set up answers the question to come: no, without showing it. */
+    @Test fun rule7_aStopBeforeTheQuestionIsNo() {
+        val release = runBlocking { ov.claimStop() }!!
+        try {
+            Device.onMain { ov.stopNow() }
+            // A question that was shown would wait Tuning.CONSENT_WAIT_MS for its answer.
+            assertFalse(runBlocking { withTimeout(5_000) { ov.askConsent(listOf("OpenRouter"), listOf("OpenRouter")) } })
+            assertNull(main { ov.question })
+        } finally {
+            release()
+        }
     }
 
     /** On a turned display the question and the task box fit: their buttons are on the screen, the words scroll, Stop is not covered. */
@@ -506,6 +558,21 @@ class AppShellTest {
 
     // ---- the missing key, Drive -----------------------------------------------------------
 
+    /**
+     * The brain's own safety checker on the phone, the offline one. Every other test that runs a
+     * task names a fake checker; this one names none, and the scripted task still ends with the
+     * result on screen.
+     */
+    @Test fun aTaskRunsUnderTheBrainsOwnChecker() = scripted("type #1 \"Jev\"\npress #2\n---\ndone \"found\"") {
+        val t = default()
+        var named: List<String>? = null
+        s.hooks = object : Hooks by ov { override suspend fun consent(all: List<String>, new: List<String>) = true.also { named = all } }
+        s.brainConfig = JSONObject().put("provider", "fake:script").put("data_dir", ctx.cacheDir.resolve("brain-test").path).toString()
+        runBlocking { s.task("search for Jev", Mode.Background, thisApp = true) }
+        waitFor("Results for Jev", 30_000) { Device.treeOf(s, t).any { it.says("Results for Jev") }.takeIf { it } }
+        assertTrue("$named", named.isNullOrEmpty()) // no company is named: the checker is not a hosted one
+    }
+
     /** A real provider with no key (none saved, or one that cannot be read) fails before any request: the bubble says where to paste it. */
     @Test fun aMissingKeyIsShownInTheBubble() {
         default()
@@ -523,6 +590,16 @@ class AppShellTest {
         waitFor("the message again", 30_000) { main { ov.caption }?.takeIf { it == MISSING } }
     }
 
+    /** A provider with no default model and none entered: the brain does not start, and the bubble has its sentence without Python's class name. */
+    @Test fun aProviderWithoutADefaultModelIsRefusedInPlainWords() {
+        default()
+        Settings(ctx).provider = "vercel"
+        s.brainConfig = brainConfig(null)
+        val j = main { ov.give("search for Jev", Mode.DryRun, false) }
+        runBlocking { j.join() }
+        waitFor("the refusal", 5_000) { main { ov.caption }?.takeIf { it == "This provider has no default model. Enter one in Settings > Models." } }
+    }
+
     /** Drive needs the user's consent from the app's screen; without it the bubble says where to give it. */
     @Test fun driveIsRefusedWithoutConsent() {
         default()
@@ -538,15 +615,25 @@ class AppShellTest {
         assertFalse(Settings(ctx).driveConsent || s.driveConsent)
     }
 
-    /** The model belongs to the chosen provider: another vendor's model is refused with a sentence. */
+    /**
+     * The model belongs to the chosen provider: another offered provider's model is refused with a
+     * sentence; any other colon is part of the name; a provider without a default needs a model.
+     */
     @Test fun aModelMustBeFromTheChosenProvider() {
         assertEquals("gpt-x", Settings.checkModel("openai", "openai:gpt-x").getOrThrow())
         assertEquals("anthropic/claude-x", Settings.checkModel("openrouter", "anthropic/claude-x").getOrThrow())
         assertEquals("", Settings.checkModel("openai", " ").getOrThrow())
         assertEquals("That is a model from Anthropic. Pick Anthropic above first.",
             Settings.checkModel("openai", "anthropic:claude-x").exceptionOrNull()!!.message)
-        assertTrue(Settings.checkModel("openai", "ollama:qwen3").isFailure)
-        assertTrue(Settings.checkModel("openai", "fake:demo").isFailure)
+        assertTrue(Settings.checkModel("openrouter", "Anthropic:claude-x").isFailure)
+        // Not an offered provider in front: the whole text is the model's name, under the chosen provider.
+        assertEquals("meta/llama-x:free", Settings.checkModel("openrouter", "meta/llama-x:free").getOrThrow())
+        assertEquals("meta/llama-x:free", Settings.checkModel("openrouter", "OpenRouter:meta/llama-x:free").getOrThrow())
+        assertEquals("ft:gpt-x:org::id", Settings.checkModel("openai", "ft:gpt-x:org::id").getOrThrow())
+        assertEquals("fake:demo", Settings.checkModel("openai", "fake:demo").getOrThrow())
+        assertEquals("Vercel AI Gateway has no default model. Enter one.", Settings.checkModel("vercel", " ").exceptionOrNull()!!.message)
+        assertEquals("anthropic/claude-x", Settings.checkModel("vercel", "vercel:anthropic/claude-x").getOrThrow())
+        for (p in Settings.PROVIDERS.keys - "vercel") assertEquals("", Settings.checkModel(p, "").getOrThrow())
         assertTrue(Settings.checkModel("openai", "gpt x").isFailure)
         assertFalse("local" in Settings.PROVIDERS || "demo" in Settings.PROVIDERS || "fake" in Settings.PROVIDERS)
     }

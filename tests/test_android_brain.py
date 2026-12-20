@@ -24,6 +24,19 @@ def overrides(tmp_path):
     android_brain.stop()  # nothing keeps running when an assertion fails
 
 
+def created(port, token):
+    """The brain's answer to a new session."""
+
+    async def create():
+        async with connect(f"ws://127.0.0.1:{port}/v1/session", open_timeout=5) as ws:
+            data = {"modes": ["dry-run"], "platform": "android", **owner_fields(token)}
+            await ws.send(json.dumps({"type": "session.create", "data": data}))
+            async with asyncio.timeout(5):
+                return json.loads(await ws.recv())
+
+    return asyncio.run(create())
+
+
 def test_stop_closes_the_server_and_its_pooled_http_clients(overrides):
     port = android_brain.start("a" * 32, overrides)
     socket.create_connection(("127.0.0.1", port), timeout=5).close()
@@ -60,18 +73,27 @@ def test_speech_to_text_is_off_whatever_the_settings_ask_for(overrides):
     token = "a" * 32
     asked = {**json.loads(overrides), "stt": "openai:gpt-4o-mini-transcribe"}
     port = android_brain.start(token, json.dumps(asked))
-
-    async def created():
-        async with connect(f"ws://127.0.0.1:{port}/v1/session", open_timeout=5) as ws:
-            data = {"modes": ["dry-run"], "platform": "android", **owner_fields(token)}
-            await ws.send(json.dumps({"type": "session.create", "data": data}))
-            async with asyncio.timeout(5):
-                return json.loads(await ws.recv())
-
-    answer = asyncio.run(created())
+    answer = created(port, token)
     assert answer["type"] == "session.created"
     assert answer["data"]["stt"] == "off"
     assert answer["data"]["provider"] == "fake:demo"  # the other settings are kept
+
+
+def test_a_safety_checker_without_its_key_is_the_offline_one(tmp_path):
+    # As the Mac app's brain (cli.serve_notes). The app's consent question names the services in
+    # session.created, so a checker that has no key, and so is sent nothing, must not be there.
+    token = "a" * 32
+
+    def checker(app_provider, keys):
+        port = android_brain.start(token, json.dumps({"data_dir": str(tmp_path)}), app_provider, json.dumps(keys))
+        try:
+            return created(port, token)["data"]["decider"]
+        finally:
+            android_brain.stop()
+
+    assert checker("openrouter:", {}) == "local"  # no key at all
+    assert checker("openrouter:", {"OPENROUTER_API_KEY": "made-up-test-key"}) == "local"  # another company's
+    assert checker("openai:", {"OPENAI_API_KEY": "made-up-test-key"}) == "openai:gpt-6-luna"  # its own
 
 
 def test_keys_live_in_the_environment_only_while_the_brain_runs(tmp_path):

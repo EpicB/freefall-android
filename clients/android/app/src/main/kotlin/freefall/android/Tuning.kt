@@ -89,7 +89,7 @@ object Tuning {
     /** The task box's text field and the pill's summary. */
     const val BOX_DP = 280
     const val STOP_SP = 18f
-    /** No Allow counts this soon after the pill shows: a touch already on its way cannot press it (the Mac's `approveSettle`). */
+    /** No Allow counts this soon after the pill or the consent question shows: a touch already on its way cannot press it (the Mac's `approveSettle`). */
     const val CONFIRM_SETTLE_MS = 500L
     const val COUNTDOWN_TICK_MS = 250L
     /** Volume Down twice within this is Stop. */

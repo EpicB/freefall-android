@@ -8,6 +8,7 @@ import android.text.InputType
 import android.util.TypedValue
 import android.view.View
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -53,6 +54,10 @@ class MainActivity : Activity() {
         settings = Settings(this)
         keys = Keys(this)
         if (settings.disclosureAccepted) showSettings() else showDisclosure()
+        // Edge to edge, the status bar lies on the page's own background: dark icons on the light theme.
+        // After the page is set: before that the window has no decor view, and asking for the controller throws.
+        if (!resources.configuration.isNightModeActive) window.insetsController?.setSystemBarsAppearance(
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
     }
 
     override fun onDestroy() {
@@ -139,7 +144,9 @@ class MainActivity : Activity() {
                 inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 setText(settings.model)
             }
-            val modelNote = text("", 14f)
+            // Says at once when the picked provider needs a model (it has no default).
+            fun needsModel() = if (settings.model.isEmpty()) Settings.checkModel(settings.provider, "").exceptionOrNull()?.message ?: "" else ""
+            val modelNote = text(needsModel(), 14f)
             addView(model)
             addView(row(button("Save model") {
                 Settings.checkModel(settings.provider, model.text.toString())
@@ -153,7 +160,7 @@ class MainActivity : Activity() {
                 if (vendor == settings.provider) return@setOnCheckedChangeListener
                 settings.provider = vendor
                 settings.model = "" // a model belongs to its provider
-                model.setText(""); modelNote.text = ""
+                model.setText(""); modelNote.text = needsModel()
                 showKey(keyBox)
             }
 

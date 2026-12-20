@@ -365,7 +365,10 @@ class SeeingTest {
             Device.shell("input tap ${q.centerX()} ${q.centerY()}")
             // A show asked for just after the last fixture's keyboard went away can time out in the system (README,
             // "Commands"): one more tap then.
-            return t to (runCatching { up(10_000) }.getOrNull() ?: run { Device.shell("input tap ${q.centerX()} ${q.centerY()}"); up(20_000) })
+            return t to (runCatching { up(10_000) }.getOrNull() ?: run {
+                Log.i("FFTEST", "keyboard: not up after the first tap, tapping again")
+                Device.shell("input tap ${q.centerX()} ${q.centerY()}"); up(20_000)
+            })
         }
         // Without a password field the keyboard is in the frame: most of its area is keys (not black, not the app).
         val open = keyboard("no_password").second

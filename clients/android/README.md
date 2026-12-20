@@ -538,9 +538,11 @@ the shared preferences file `settings`; `Keys`: the API key store), `FreefallSer
 with consent, the consent store, Drive consent, the brain's provider and keys, `forgetKeys()`),
 `Overlay.kt` (the consent question, the task box's scroll and defaults, the Drive refusal),
 `Seeing.kt` (the keyboard black while the app's screen is up), `Tuning.kt` (`CONSENT_WAIT_MS`),
-`python/android_brain.py` (keys and `app_provider`), `res/xml/data_extraction_rules.xml`. Tests:
-`AppShellTest.kt` (16), `SessionTest.rule3_noFrameWhileAskedAndANewNameIsMarkedNew` in `:core`,
-`tests/test_android_brain.py::test_keys_live_in_the_environment_only_while_the_brain_runs` on the PC.
+`python/android_brain.py` (keys, `app_provider`, the safety checker),
+`res/xml/data_extraction_rules.xml`. Tests: `AppShellTest.kt` (21),
+`SessionTest.rule3_noFrameWhileAskedAndANewNameIsMarkedNew` in `:core`, and on the PC
+`test_keys_live_in_the_environment_only_while_the_brain_runs` and
+`test_a_safety_checker_without_its_key_is_the_offline_one` in `tests/test_android_brain.py`.
 
 ### How it works
 
@@ -557,8 +559,12 @@ with consent, the consent store, Drive consent, the brain's provider and keys, `
 - **Models.** The provider (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek, Vercel AI Gateway:
   the six of the brain's `KEY_ENV_FOR`, the providers that take a pasted key; not `local`, `demo`,
   or the signed-in command-line vendors), its API key, and an optional model. A model is a name
-  (`gpt-5`) or `vendor:model` whose vendor is the picked provider; any other vendor is refused
-  with a sentence that says which to pick. Empty means the brain's default for that provider.
+  (`gpt-5`). The picked provider's own name in front (`openai:gpt-5`) is dropped; another offered
+  provider's is refused with a sentence that says which to pick. Any other colon belongs to the
+  name (`…:free` on OpenRouter, `ft:…` on OpenAI): the spec handed to the brain always starts
+  with the picked provider and the brain splits it at the first colon (`split_spec`), so the
+  company that gets the screen is the one picked. Empty means the brain's default for that
+  provider; Vercel AI Gateway has none, so the screen asks for a model as soon as it is picked.
 - **Key store (rule 9).** `Keys`: AES-256-GCM, the key in the Android Keystore under
   `freefall-api-keys` (not exportable, no user authentication: the service uses it with the phone
   in a pocket), only `KeyStore`, `KeyGenerator` and `Cipher`. One file per key in
@@ -581,10 +587,14 @@ with consent, the consent store, Drive consent, the brain's provider and keys, `
   (`object : Hooks by overlay`). The question is an overlay window shown through `show()` (own
   before it shows, clamped), placed beside, above or below the bubble so it never covers Stop. It
   names every company, marks the new ones `(new)`, says what is sent and that nothing goes before
-  a yes, and has Allow and Cancel. Its words scroll when the room is low; the buttons always show.
+  a yes, and has Allow and Cancel. An Allow in its first half second is not counted
+  (`Tuning.CONFIRM_SETTLE_MS`, as on the pill): the question opens a moment after the tap on Go,
+  and a second tap landing on it must not be the yes. Its words scroll when the room is low; the
+  buttons always show.
   Back is Cancel. No answer in `Tuning.CONSENT_WAIT_MS` (60 s) is no. Stop, the button or Volume
   Down twice, answers no at once: `stopNow()` completes the question's answer before anything
-  else, and a Stop that came before the question opens makes it no without showing it. The hook
+  else, and a Stop that came before the question opens makes it no without showing it
+  (`rule7_aStopBeforeTheQuestionIsNo`). The hook
   calls neither `task()` nor `stop()`. The accepted names are in the `settings` preferences
   (`consentGiven`, `consent`), written with `commit()`. A local model ("fake") is shown as "To no
   company: this model runs on the phone."
@@ -593,13 +603,30 @@ with consent, the consent store, Drive consent, the brain's provider and keys, `
   the Python process's environment under its env name, `FREEFALL_APP_KEYS` to that name, and calls
   `load_config(overrides, app_provider=…)` with `stt` off. Only the chosen provider's key is
   handed over, as a JSON argument; it is in no file, no `brainConfig`, no log. `stop()` and a
-  failed start take every `*_API_KEY` and `FREEFALL_APP_KEYS` out again. Remove on the screen
+  failed start (the configuration or the hub cannot be made) take every `*_API_KEY` and
+  `FREEFALL_APP_KEYS` out again. Remove on the screen
   calls `FreefallService.forgetKeys()`, which stops the brain. A change of provider, model or key
   restarts the brain at the next task (`Keys.version` and the spec are part of what the running
-  brain is compared with).
+  brain is compared with). A start that fails shows the brain's own sentence in the bubble
+  ("This provider has no default model. Enter one in Settings > Models."), without the Python
+  class name that Chaquopy puts in front (`aProviderWithoutADefaultModelIsRefusedInPlainWords`).
+- **The safety checker.** As the Mac app's brain does when it starts (`cli.serve_notes`):
+  `android_brain.start` replaces a checker whose company has no key from the app by the brain's
+  offline one (`local`). So the checker is upstream's default, OpenAI's, only when OpenAI is the
+  chosen provider and its key is saved. With any other provider the commands are checked on the
+  phone, and the consent question names the chosen provider alone. The gate and the
+  confirmation pill are the same either way. Before this the question named OpenAI beside
+  every other provider: nothing could have gone there (without its key that checker fails
+  before any request), but the question was wrong and the checker one that could only fail.
+  Tests: `test_a_safety_checker_without_its_key_is_the_offline_one` on the PC,
+  `rule3_theQuestionNamesOnlyTheChosenProvider` on the device. Every other device test names a
+  fake checker (`"decider": "fake"` in the test's `brainConfig`), so two more name none:
+  that one, and `aTaskRunsUnderTheBrainsOwnChecker`, where a scripted task runs on the phone
+  under the offline checker and ends with the result on screen.
 - **A missing key.** The brain's own words, "No key for OpenRouter. Paste it in Settings > Models.",
   come as the task's `missing_key` error before any request, and show in the bubble. The screen's
-  section is called "Models" so the words lead there.
+  section is called "Models" so the words lead there. A task the brain answers without a model
+  (upstream's instant commands, such as "scroll down") needs no key and gets no such message.
 - **`open "Freefall"`** still gives `open_not_found` (`openBringsTheAppToTheFront`): the app's
   screen is black and untouchable to the model (rules 5 and 9), so opening it serves no task.
 
@@ -630,14 +657,29 @@ element table or anything sent to the brain.
   Keystore key is looked up again) and recreates the activity, in the same process. The app
   process is not killed: the instrumentation runs in it.
 - The disclosure also says that Background and Drive tap and type, and that Not now is possible.
-- Consent waits 60 s for an answer; PLAN gives no time.
+- Consent waits 60 s for an answer; PLAN gives no time. An Allow in the question's first half
+  second is not counted.
+- A model name may hold a colon; PLAN writes the model as `vendor:model`.
 - Only the chosen provider's key goes to the brain, though `Keys` can hold one per provider.
+- PLAN says the configuration is loaded "so the safety decider follows the vendor whose key was
+  entered". Upstream does not make the checker follow the provider: it keeps its default,
+  OpenAI's, when there is an OpenAI key, and checks offline otherwise. The phone does what
+  upstream does ("The safety checker" above).
 
 ### Known limits (phase 7)
 
 - The consent question is placed when it opens and when the display turns; a bubble dragged under
   it meanwhile is covered.
-- Stored consent cannot be seen or withdrawn yet, and a key is not checked against its provider.
+- Stored consent cannot be seen or withdrawn yet. A key and a model name are not checked against
+  the provider: a wrong one shows as the provider's error when a task runs.
+- With a provider other than OpenAI the safety checker is the brain's offline one, as on the Mac
+  without an OpenAI key.
+- `android_brain.py` imports `_vendor_has_key` from `freefall.cli`, a private name there (as
+  upstream's own `session.py` imports `_key_vendor`). If upstream renames it the import fails,
+  and the brain tests and every device test with it.
+- Seen by hand on the release build: the bubble, and an error's words in it, lie over the app's
+  own screen until the bubble is dragged away; the task box's first mode line ("Dry-run: shows
+  the steps, does nothing") runs up to the box's right edge on a 411 dp wide screen.
 - The key leaves the Keystore as a Java `String` and lives as one in the Python process while the
   brain runs; neither can be wiped.
 - The restricted-settings line is *unverified* (no phone that restricts adb installs here).
@@ -663,6 +705,26 @@ Each break was made by hand in the source, the named tests run, and the file put
 | rule 9: `_forget_keys` leaves the keys | rule9_aKeyGivenToTheBrainLandsNowhereElse (the key still in the brain's environment) |
 | rule 9: `device_sharedpref` not excluded from cloud backup | rule9_nothingIsBackedUp |
 | rules 5 and 9: the keyboard not secret while the app's screen is up | rule5_theAppsScreenIsNeverSeenOrTouched (`the keyboard … is not black`) |
+
+The review made its own breaks the same way, one at a time, each run against the tests named:
+
+| Break (review) | Failing tests |
+|---|---|
+| rule 1: the stored default mode falls back to Drive | rule1_theBoxStartsWithTheStoredDefaults (`expected:<DryRun> but was:<Drive>`) |
+| rule 3: the hook answers yes without asking | rule3_theQuestionNamesEveryCompanyAndNothingGoesBeforeAYes, rule3_aTaskAsksOnceAndRemembers |
+| rule 3: no answer in time is yes | rule3_cancelBackNoAnswerAndStopAreNo |
+| rule 3: an Allow in the question's first half second counts | rule3_anAllowAsTheQuestionAppearsIsNotCounted |
+| rule 3: a safety checker without its key is kept (`android_brain.py`) | rule3_theQuestionNamesOnlyTheChosenProvider (the question names OpenAI too); on the PC `test_a_safety_checker_without_its_key_is_the_offline_one` (`'openai:gpt-6-luna' == 'local'`) |
+| rule 7: Stop does not answer the question | rule7_theStopButtonAnswersTheQuestionNo, rule7_volumeDownTwiceAnswersTheQuestionNo |
+| rule 7: a Stop before the question is forgotten | rule7_aStopBeforeTheQuestionIsNo |
+| first run: the bubble shows before Agree | firstRunShowsTheDisclosureAndHidesTheBubbleUntilAgree |
+| rule 9: the key stored without encryption | rule9_aKeyIsStoredEncryptedAndReadBack |
+| rule 9: the key written to the log when it is saved | rule9_aKeyIsStoredEncryptedAndReadBack, rule9_theAppsScreenSavesAndRemovesAKey, rule9_aKeyGivenToTheBrainLandsNowhereElse |
+| rule 9: `_forget_keys` leaves the keys | rule9_aKeyGivenToTheBrainLandsNowhereElse |
+| rule 9: `sharedpref` not excluded from cloud backup | rule9_nothingIsBackedUp |
+| rules 5 and 9: the keyboard not secret while the app's screen is up | rule5_theAppsScreenIsNeverSeenOrTouched |
+| Drive from the box is let through without the switch | driveIsRefusedWithoutConsent |
+| the offline checker cannot be made (`src/freefall/decide/local.py`, put back afterwards) | aTaskRunsUnderTheBrainsOwnChecker (no `Results for Jev` within 30 s) |
 
 ## Test emulator
 
@@ -720,8 +782,8 @@ passes in the third command. Later phases must add no failures.
 suite stands at 5221 passed, 49 skipped; the two cargo lines are unchanged. Phase 2 adds the 6
 tests of `tests/test_android_brain.py`, which run `android_brain.py` on the PC, and phase 3 a
 seventh (speech-to-text is off): 5228 passed, 49 skipped. Phase 7 adds an eighth (the keys in the
-brain's environment), run on its own (8 passed); the full suite was not run again, as `src/` and
-`protocol/` are unchanged.
+brain's environment) and its review a ninth (the safety checker): 5230 passed, 49 skipped, and the
+two cargo lines as in the table.
 
 Two tests measure wall-clock time: that release test and its Python twin,
 `tests/test_gate_backtracking.py`. Each failed once here while other programs kept the machine busy
@@ -1016,6 +1078,23 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   there after the app is uninstalled: one break run's `assertNull(key)` printed the made-up key,
   and the next full runs found it. The tests' messages now never hold the key, and the logcat
   check looks for this run's key (a random part), not for the shared marker.
+- **Status-bar icons.** With `Theme.Material3.DayNight` on a plain `Activity` the status bar's
+  icons stay white on the light page. `MainActivity` asks for dark ones
+  (`APPEARANCE_LIGHT_STATUS_BARS`) when the phone is not in night mode.
+  `Window.getInsetsController()` throws a `NullPointerException` before the window has its
+  decor view, so the call comes after the page is set. Made before it, the app died at start:
+  the review's own slip, found by hand on the release build before any test was run on it.
+- **Chaquopy's exception text.** `PyException.message` is "`<Python class>: <text>`"
+  ("ValueError: This provider has no default model. …"). `startedBrain()` shows what follows
+  the first ": ".
+- **A second `MainActivity`.** Started by hand with another intent than the launcher's
+  (`am start -n …`), the task holds two instances of it. The app itself starts it one way only.
+- **By hand on the release build** (airplane mode, no key saved, so nothing left the emulator):
+  the first-run page, and no bubble before Agree; the note under Models when Vercel AI Gateway
+  is picked; the task box with Dry-run ticked; the consent question naming OpenRouter alone,
+  with Stop showing beside it; after Allow, "No key for OpenRouter. Paste it in Settings >
+  Models." in the bubble; Drive from the box without the switch refused with the Drive
+  sentence; the settings kept across `adb install -r`.
 
 ### Commands
 
@@ -1027,8 +1106,8 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 93 tests and takes about 4.5 min: `ActingTest` 27, `AppShellTest` 16,
-`EmbeddedBrainTest` 4, `OverlayTest` 21, `SeeingTest` 25. (Gradle's own last line says 95: it counts the two skipped tests twice.) `:core:test` is 41 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 98 tests and takes about 4.5 min: `ActingTest` 27, `AppShellTest` 21,
+`EmbeddedBrainTest` 4, `OverlayTest` 21, `SeeingTest` 25. (Gradle's own last line says 100: it counts the two skipped tests twice.) `:core:test` is 41 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of
@@ -1037,7 +1116,9 @@ never got to a frame. The system's own `ImeTracker` timed out (at
 `PHASE_WM_GET_CONTROL_WITH_LEASH` once, at `PHASE_WM_NOTIFY_IME_VISIBILITY_CHANGED_FROM_CLIENT`
 twice) on a show asked for under a second after the previous fixture's keyboard was taken away
 with its process. The test now taps once more when the keyboard is not up after 10 s; what it
-checks in the frame is unchanged.
+checks in the frame is unchanged. It logs that second tap (`keyboard: not up after the first tap`,
+tag `FFTEST`). In the six full runs of the review that could log it (three on debug, three on
+release) the second tap was never needed, so how often the keyboard stays down is not known.
 
 `SeeingTest` (about 2 minutes) turns the service on in its setup through the
 instrumentation shell and puts both settings back afterwards. Its `measure` test logs what a grab

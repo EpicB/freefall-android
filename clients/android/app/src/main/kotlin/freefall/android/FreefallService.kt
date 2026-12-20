@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withTimeoutOrNull
+import com.chaquo.python.PyException
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -355,7 +356,10 @@ class FreefallService : AccessibilityService() {
                 val env = Settings.keyEnv(settings.provider)
                 val keys = org.json.JSONObject()
                 (Keys(this@FreefallService).read(env) as? Keys.Read.Key)?.let { keys.put(env, it.text) }
-                Brain(cfg, pyBrain().callAttr("start", token, overrides, spec, keys.toString()).toInt(), token).also { brain = it }
+                // Chaquopy puts Python's class name in front ("ValueError: …"): the bubble gets the sentence alone.
+                val port = try { pyBrain().callAttr("start", token, overrides, spec, keys.toString()).toInt() }
+                    catch (e: PyException) { throw IllegalStateException(e.message?.substringAfter(": ") ?: "The brain did not start.", e) }
+                Brain(cfg, port, token).also { brain = it }
             }
         }
     }

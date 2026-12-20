@@ -10,7 +10,7 @@ import json
 import os
 import threading
 
-from freefall.cli import APP_KEYS_ENV, KEY_ENV_FOR
+from freefall.cli import APP_KEYS_ENV, KEY_ENV_FOR, _vendor_has_key
 from freefall.config import load_config
 from freefall.first_model import default_model
 from freefall.providers._http import aclose_all
@@ -66,10 +66,15 @@ def start(owner_token, overrides_json="{}", app_provider=None, keys_json="{}"):
             overrides={**json.loads(overrides_json), "stt": "off"},
             app_provider=_app_spec(app_provider) if app_provider else None,
         )
+        # As the Mac app's brain (cli.serve_notes): a safety checker whose company has no key from
+        # the app is replaced by the offline one. It could reach nobody without the key, and so
+        # session.created, which the app's consent question reads, names only who gets the screen.
+        if not _vendor_has_key(config, config.decider):
+            config.decider = "local"
+        hub = Hub(config, owner_token=owner_token)
     except BaseException:
         _forget_keys()
         raise
-    hub = Hub(config, owner_token=owner_token)
     loop = asyncio.new_event_loop()
 
     def run():

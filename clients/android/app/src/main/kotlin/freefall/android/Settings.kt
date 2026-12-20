@@ -79,23 +79,23 @@ class Settings(context: Context) {
         fun keyEnv(provider: String) = PROVIDERS.getValue(provider).second
 
         /**
-         * The model as it is kept (without the vendor), or an error to show. A `vendor:` in front is
-         * taken only when it is the provider picked above it: the provider is the company the user
-         * was told gets the screen, and must not change behind it (config.py's `_app_provider`).
+         * The model as it is kept (without the vendor), or an error to show. The picked provider's
+         * own name in front is dropped; another offered provider's is refused, so the user picks it
+         * above and sees its name in the consent question. Any other colon is part of the model's
+         * name ("…:free" on OpenRouter, "ft:…" on OpenAI): [Settings.spec] always puts the picked
+         * provider first and the brain splits at the first colon (config.py's `split_spec`), so the
+         * company that gets the screen cannot change behind the user.
          */
         fun checkModel(provider: String, text: String): Result<String> {
+            fun no(why: String) = Result.failure<String>(IllegalArgumentException(why))
             val t = text.trim()
-            if (t.any { it.isWhitespace() || it.isISOControl() }) return Result.failure(IllegalArgumentException("A model name has no spaces."))
+            if (t.any { it.isWhitespace() || it.isISOControl() }) return no("A model name has no spaces.")
             val vendor = t.substringBefore(':', "").lowercase()
-            if (vendor.isEmpty()) return Result.success(t)
-            if (vendor != provider) {
-                val offered = vendor in PROVIDERS
-                return Result.failure(IllegalArgumentException(
-                    if (offered) "That is a model from ${name(vendor)}. Pick ${name(vendor)} above first."
-                    else "That model is not from ${name(provider)}. Leave out the part before the colon, or pick its provider above."
-                ))
-            }
-            return Result.success(t.substringAfter(':'))
+            if (vendor != provider && vendor in PROVIDERS) return no("That is a model from ${name(vendor)}. Pick ${name(vendor)} above first.")
+            val model = if (vendor == provider) t.substringAfter(':') else t
+            // The brain has no default for Vercel AI Gateway (first_model.py's STATIC_DEFAULTS).
+            if (model.isEmpty() && provider == "vercel") return no("${name(provider)} has no default model. Enter one.")
+            return Result.success(model)
         }
     }
 }

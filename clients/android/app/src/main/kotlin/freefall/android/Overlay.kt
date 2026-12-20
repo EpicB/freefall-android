@@ -688,7 +688,11 @@ class Overlay(
         body.addView(line(Tuning.SMALL_SP, words = "While a task runs, Freefall sends pictures of the screen and the text of apps to " +
             (if (all.size == 1) "this company" else "these companies") + ", so that its model can choose the next step. " +
             "Nothing is sent before you allow it. Password fields are blacked out."), spaced())
-        val allow = button("Allow", GO) { answer.complete(true) }.apply { contentDescription = "Allow sending the screen" }
+        // An Allow in the question's first moment is not counted, as on the pill: the question opens a moment
+        // after the user's tap on Go, and a second tap landing here must not be the yes of rule 3.
+        val shownAt = SystemClock.uptimeMillis()
+        val allow = button("Allow", GO) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
+            .apply { contentDescription = "Allow sending the screen" }
         val cancel = button("Cancel", GREY) { answer.complete(false) }.apply { contentDescription = "Do not send the screen" }
         val row = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
