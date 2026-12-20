@@ -66,10 +66,14 @@ installed, and one argv-locale case. The ignored cargo test is
 `every_deny_pattern_stays_linear_on_adversarial_repeats`, which runs only with `--release` and
 passes in the third command. Later phases must add no failures.
 
-`./brain-checks.sh` gives the same numbers. That release test measures wall-clock time: it failed
-once here while another program kept several cores busy (`half cap to cap 0.95 -> 3.33 ms`) and
-passed when repeated, so the script gives it one more try and says so in its summary. A failure on
-both tries is a real one.
+`./brain-checks.sh` gives the same numbers. With the Android platform tests of phase 1 the Python
+suite stands at 5221 passed, 49 skipped; the two cargo lines are unchanged.
+
+Two tests measure wall-clock time: that release test and its Python twin,
+`tests/test_gate_backtracking.py`. Each failed once here while other programs kept the machine busy
+(`half cap to cap 0.95 -> 3.33 ms`; at a load average of 26, `x 40 to x 80 1.56 -> 6.26 ms`) and
+passed when repeated on its own. So when one of them is the only failure, the script gives it one
+more try and says so in its summary. A failure on both tries is a real one.
 
 ## Device facts
 

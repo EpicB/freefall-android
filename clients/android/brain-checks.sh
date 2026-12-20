@@ -37,13 +37,24 @@ cargo_sum() { awk '/^test result:/ {p += $4; f += $6; i += $8}
 timing_test() { fenced cargo test --locked --release --manifest-path clients/Cargo.toml \
     -p freefall-gate --test backtracking >"$work/cargo-release.log" 2>&1; }
 
+# Two tests measure wall-clock time: the one named here and its Rust twin, the release test. Other
+# work on the machine can fail them; a real regression fails them every time. So when one of them
+# is the only failure, it gets one more try on its own, and the summary says so.
+timing_py=tests/test_gate_backtracking.py::test_every_deny_pattern_stays_linear_on_adversarial_repeats
+
 rc=0
-fenced "$python" -m pytest -p no:cacheprovider >"$work/pytest.log" 2>&1 || rc=1
+py_try=
+if ! fenced "$python" -m pytest -p no:cacheprovider >"$work/pytest.log" 2>&1; then
+    if [ "$(awk '/^(FAILED|ERROR) / {print $2}' "$work/pytest.log")" = "$timing_py" ]; then
+        fenced "$python" -m pytest -p no:cacheprovider "$timing_py" >"$work/pytest-try2.log" 2>&1 || rc=1
+        py_try="; that one failure is the timing test, second try: $(tail -n 1 "$work/pytest-try2.log")"
+    else
+        rc=1
+    fi
+fi
 fenced cargo test --locked --manifest-path clients/Cargo.toml -p freefall-protocol \
     -p freefall-client-core -p freefall-gate -p freefall-pycompat -p freefall-lines \
     >"$work/cargo.log" 2>&1 || rc=1
-# The release test measures wall-clock time. Other work on the machine can fail it; a real
-# regression fails it every time. So one failure gets one more try, and the summary says so.
 second_try=
 if ! timing_test; then
     mv "$work/cargo-release.log" "$work/cargo-release-try1.log"
@@ -51,7 +62,7 @@ if ! timing_test; then
     timing_test || rc=1
 fi
 
-echo "pytest:        $(tail -n 1 "$work/pytest.log")"
+echo "pytest:        $(tail -n 1 "$work/pytest.log")$py_try"
 echo "cargo:         $(cargo_sum "$work/cargo.log")"
 echo "cargo release: $(cargo_sum "$work/cargo-release.log")$second_try"
 echo "logs:          $work"

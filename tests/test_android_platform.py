@@ -40,6 +40,16 @@ def test_planner_prompt_is_for_a_phone(space):
         assert "0-1000 grid" in p
 
 
+@pytest.mark.parametrize("draw", [True, False])
+def test_planner_prompt_never_draws_a_signature_without_confirmation(draw):
+    # A drag draws on a phone too, and this sentence is the rule's only home (no gate check).
+    # Same assertions as test_drive_signature_and_stroke_limit.py makes for the desktop prompts.
+    p = system_prompt(platform="android", app_client=True, draw=draw)
+    assert "Never draw a signature or initials" in p
+    assert "that signs for the user" in p
+    assert "only after the user explicitly confirms" in p
+
+
 def test_element_lines_are_added():
     assert "press #N" in system_prompt(platform="android", elements=True)
 
