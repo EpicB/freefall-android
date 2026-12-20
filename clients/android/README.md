@@ -20,6 +20,35 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr
 `sys.boot_completed` is 1. It does nothing if `emulator-5584` is already up. Address it only as
 `emulator-5584` (`ANDROID_SERIAL=emulator-5584` or `adb -s emulator-5584`).
 
+## Brain checks
+
+`./brain-checks.sh` runs the three commands under "The brain checks" in `PLAN.md` (about 12 minutes)
+and prints their totals. `./brain-checks.sh run <command>` runs one command the same way, from the
+repo root, for a quick look at part of a suite:
+
+```bash
+./brain-checks.sh run .venv/bin/python -m pytest -p no:cacheprovider tests/test_keys.py
+./brain-checks.sh run cargo test --locked --manifest-path clients/Cargo.toml -p freefall-lines
+```
+
+Always go through the script. Run bare, upstream's tests leave `~/.freefall/acting.lock` in the real
+home folder and start the `claude`, `codex` and `agy` command-line programs they find, to ask whether
+they are signed in. The script gives them an empty environment, a throw-away home and a short `PATH`,
+so neither happens. Do not add `-q` to pytest: upstream's settings already pass it, and a second one
+hides the totals line.
+
+## Where this machine differs from PLAN.md
+
+- **Signing key.** The release build signs with `~/.config/.android/debug.keystore`, not
+  `~/.android/debug.keystore`: `XDG_CONFIG_HOME` is set here, and the Android Gradle plugin then keeps
+  its files under it. Certificate SHA-256
+  `2566eb9b5e08d143d997a894f9b966cf1133d7eb6873e9d2444e968e01368a24`. Neither file is created,
+  changed or copied by this project.
+- **AVD folder.** For the same reason `avdmanager` writes new AVDs to `~/.config/.android/avd`, while
+  the emulator reads `~/.android/avd`. `freefall_test` lives in the second, and `emulator.sh` sets
+  `ANDROID_AVD_HOME` to it. Every other AVD in either folder belongs to another project.
+- **Brain checks** go through `./brain-checks.sh`, not the bare commands (see above).
+
 ## Upstream baseline
 
 Upstream commit `67d3757`, Linux, `.venv` on Python 3.12.13, cargo 1.93.1, run 20 Dec 2026 at the repo root:
@@ -36,6 +65,11 @@ tree (translated docs, `docs/PROTOCOL.md`, migration script, rendered copy), `sh
 installed, and one argv-locale case. The ignored cargo test is
 `every_deny_pattern_stays_linear_on_adversarial_repeats`, which runs only with `--release` and
 passes in the third command. Later phases must add no failures.
+
+`./brain-checks.sh` gives the same numbers. That release test measures wall-clock time: it failed
+once here while another program kept several cores busy (`half cap to cap 0.95 -> 3.33 ms`) and
+passed when repeated, so the script gives it one more try and says so in its summary. A failure on
+both tries is a real one.
 
 ## Device facts
 
