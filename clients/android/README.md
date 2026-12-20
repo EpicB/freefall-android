@@ -67,7 +67,8 @@ installed, and one argv-locale case. The ignored cargo test is
 passes in the third command. Later phases must add no failures.
 
 `./brain-checks.sh` gives the same numbers. With the Android platform tests of phase 1 the Python
-suite stands at 5221 passed, 49 skipped; the two cargo lines are unchanged.
+suite stands at 5221 passed, 49 skipped; the two cargo lines are unchanged. Phase 2 adds the 6
+tests of `tests/test_android_brain.py`, which run `android_brain.py` on the PC.
 
 Two tests measure wall-clock time: that release test and its Python twin,
 `tests/test_gate_backtracking.py`. Each failed once here while other programs kept the machine busy
@@ -89,14 +90,23 @@ more try and says so in its summary. A failure on both tries is a real one.
   (`first_model.py`), `tested_models.json` (`catalog.py`) and `update_keys.json` (`update.py`) are
   reached only from `cli.py`, which the app never imports.
 - **`android_brain.py`.** `start(owner_token, overrides_json="{}")` serves on `127.0.0.1`, a free
-  port, on its own event-loop thread, and returns the port; `stop()` closes the server. Start and
-  stop again work in the same process (the interpreter itself cannot restart).
-  `https_status(url)` makes one GET through the providers' own httpx client.
+  port, on its own event-loop thread, and returns the port; `stop()` closes the server, its
+  sessions and the pooled HTTP clients. Start and stop again work in the same process (the
+  interpreter itself cannot restart). The two are not locked against each other: call them from
+  one place.
 - **Keyless HTTPS.** `GET https://openrouter.ai/api/v1/auth/key` without a key from the emulator:
-  status 401. Name lookup, TLS and certifi's bundle work.
+  status 401. Name lookup, TLS and the certificate check work. httpx checks against the pinned
+  certifi's file; the `cacert.pem` Chaquopy ships serves only Python's default SSL context. The
+  test that does this is the only one that sends anything off the machine, so it is skipped unless
+  asked for (see "Commands").
 - **Pillow 11.** The brain's Python suite with Pillow 11.0.0 in place of 13.0.0: 5221 passed,
   49 skipped, the same as with 13.
-- **APK sizes** (20 Dec 2026): debug 56,822,822 bytes, release 54,486,523 bytes (both ABIs).
+- **Merged manifest.** Its only permission is `android.permission.INTERNET`. androidx.core adds a
+  `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` pair, which it uses on Android 12 and older only; the
+  manifest removes it. Two AndroidX components stay: `androidx.startup.InitializationProvider`
+  (not exported) and `androidx.profileinstaller.ProfileInstallReceiver` (exported, open only to
+  holders of `android.permission.DUMP`, which is the shell).
+- **APK sizes** (20 Dec 2026): debug 56,824,389 bytes, release 54,486,407 bytes (both ABIs).
 
 ### Native library page alignment (*verify*, phase 2)
 
@@ -113,7 +123,8 @@ more try and says so in its summary. A failure on both tries is a real one.
 `lib/` passes `zipalign -c -P 16`. The one 4 KB library on arm64 is `libfreetype.so`, needed only by
 `PIL._imagingft` (`ImageFont`), which the brain does not use (`ImageDraw` loads it lazily). On a
 16 KB-page phone, text rendering through Pillow would fail to load; nothing on the brain's path does.
-Wheels were not rebuilt.
+On x86_64 `libjpeg_chaquopy.so` is 4 KB too, and `PIL._imaging` needs it, so the brain would not
+start on an emulator image with 16 KB pages; phones are arm64. Wheels were not rebuilt.
 
 ### Commands
 
@@ -121,6 +132,8 @@ Wheels were not rebuilt.
 export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROID_SERIAL=emulator-5584
 ./gradlew :app:connectedDebugAndroidTest
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release   # the build that ships
+# with the keyless HTTPS test: one GET to openrouter.ai, no key
+./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
 The connected tasks uninstall the app afterwards. `EmbeddedBrainTest` takes about 1 s on the

@@ -42,16 +42,16 @@ class EmbeddedBrainTest {
     private lateinit var token: String
     private var port = 0
     private val http = OkHttpClient()
+    private val overrides = JSONObject()
+        .put("provider", "fake:demo").put("decider", "fake").put("stt", "fake:search")
+        .put("data_dir", context.cacheDir.resolve("brain-test").path).toString()
 
     @Before
     fun startBrain() {
         if (!Python.isStarted()) Python.start(AndroidPlatform(context))
         brain = Python.getInstance().getModule("android_brain")
         token = randomHex(32)
-        val overrides = JSONObject()
-            .put("provider", "fake:demo").put("decider", "fake").put("stt", "fake:search")
-            .put("data_dir", context.cacheDir.resolve("brain-test").path)
-        port = brain.callAttr("start", token, overrides.toString()).toInt()
+        port = brain.callAttr("start", token, overrides).toInt()
     }
 
     @After
@@ -101,19 +101,45 @@ class EmbeddedBrainTest {
     }
 
     @Test
-    fun stopAndStartAgainServesANewPort() {
+    fun stopAndStartAgainServes() {
         brain.callAttr("stop")
         token = randomHex(32)
-        port = brain.callAttr("start", token).toInt()
-        assertTrue(port > 0)
+        port = brain.callAttr("start", token, overrides).toInt()
+        val ws = Socket()
+        val nonce = randomHex(16)
+        ws.sendJson("session.create", null, sessionCreate(nonce, proof(APP_ROLE, nonce)))
+        assertEquals("session.created", ws.next().getString("type"))
+        ws.ws.close(1000, null)
     }
 
-    /** Name lookup, TLS and the certificate bundle on the device; no key is sent. */
+    /**
+     * Name lookup, TLS and the certificate bundle on the device, through the providers' own httpx
+     * client. No key is sent. It is the one test that leaves the machine, so it runs only when
+     * asked: -Pandroid.testInstrumentationRunnerArguments.network=true
+     */
     @Test
     fun keylessHttpsReachesTheDefaultProvider() {
-        // Offline (no name lookup) skips; the manifest has no ACCESS_NETWORK_STATE to ask.
-        assumeTrue("offline", runCatching { java.net.InetAddress.getByName("openrouter.ai") }.isSuccess)
-        val status = brain.callAttr("https_status", "https://openrouter.ai/api/v1/auth/key").toInt()
+        assumeTrue("not asked for", InstrumentationRegistry.getArguments().getString("network") == "true")
+        val py = Python.getInstance()
+        val scope = py.builtins.callAttr("dict")
+        // Python here and not in android_brain.py, so the APK ships no test helper.
+        py.builtins.callAttr(
+            "exec",
+            """
+            import asyncio
+            from freefall.providers import _http
+
+            def status(url):
+                async def get():
+                    try:
+                        return (await _http.client(url).get(url)).status_code
+                    finally:
+                        await _http.aclose_all()
+                return asyncio.run(get())
+            """.trimIndent(),
+            scope,
+        )
+        val status = scope.callAttr("get", "status").call("https://openrouter.ai/api/v1/auth/key").toInt()
         android.util.Log.i("EmbeddedBrainTest", "keyless HTTPS status $status")
         assertTrue("status $status", status in 100..599)
     }

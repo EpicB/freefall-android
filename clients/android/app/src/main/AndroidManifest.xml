@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- The embedded brain reaches the model provider; the client reaches the brain on 127.0.0.1. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- androidx.core adds this pair for registerReceiver on Android 12 and older, where it checks
+         it; from 13 the platform flag does the job, and minSdk is 34. -->
+    <permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" tools:node="remove" />
 
     <queries>
         <!-- open "App" and app labels -->

@@ -10,6 +10,7 @@ import json
 import threading
 
 from freefall.config import load_config
+from freefall.providers._http import aclose_all
 from freefall.server import Hub, ws_logger
 from websockets.asyncio.server import serve as listen
 
@@ -66,6 +67,9 @@ def stop():
     async def close():
         server.close()
         await server.wait_closed()
+        # The pooled HTTP clients belong to this loop. The CLI closes them when a run ends;
+        # here the process lives on, so they are closed with the loop.
+        await aclose_all()
 
     try:
         asyncio.run_coroutine_threadsafe(close(), loop).result(30)
@@ -73,18 +77,3 @@ def stop():
         loop.call_soon_threadsafe(loop.stop)
         thread.join(30)
         loop.close()
-
-
-def https_status(url):
-    """The HTTP status of a GET to `url` without a key, through the providers'
-    own httpx client (same certificate bundle as real tasks). Raises when name
-    lookup, TLS or the certificate check fails."""
-    from freefall.providers import _http
-
-    async def get():
-        try:
-            return (await _http.client(url).get(url)).status_code
-        finally:
-            await _http.aclose_all()
-
-    return asyncio.run(get())
