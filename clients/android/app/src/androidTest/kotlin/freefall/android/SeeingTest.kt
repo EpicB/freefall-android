@@ -78,6 +78,8 @@ class SeeingTest {
 
     @Before fun setUp() {
         s = Device.service()
+        // Phase 6's bubble is an own window that takes touches: these tests count and place own windows themselves.
+        Device.onMain { s.overlay?.showBubble(false) }
         s.ownRects = emptyList()
     }
 

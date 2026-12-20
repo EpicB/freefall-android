@@ -1,0 +1,768 @@
+package freefall.android
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.Point
+import android.graphics.PointF
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.text.TextUtils
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+import android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.TextView
+import freefall.core.Gesture
+import freefall.core.Hooks
+import freefall.core.Ink
+import freefall.core.Mode
+import freefall.core.TaskUpdated
+import java.util.Collections
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Phase 6: the companion bubble with its Stop button, the task box, the confirmation pill and the
+ * ink layer. Every one is a TYPE_ACCESSIBILITY_OVERLAY window of the service, which needs no
+ * "display over other apps" permission. Plain framework views: they need no theme in a service window.
+ *
+ * Views and the fields marked "main" are touched on the main thread only. Hooks come from the
+ * session's threads and post to it; nothing here makes the main thread wait for the session.
+ * [FreefallService] makes one in `onServiceConnected`, sets it as its hooks and closes it in `onDestroy`.
+ *
+ * Rule 5: every window here that takes touches is in `service.ownRects` before it shows, and
+ * follows it when it moves. The ink layer takes no touches, so it is in no window list and no frame.
+ */
+class Overlay(
+    private val service: FreefallService,
+    /** How a window is added; tests hand in one that throws, to see that rules 6 and 7 hold. */
+    private val addWindow: (View, WindowManager.LayoutParams) -> Unit = service.getSystemService(WindowManager::class.java)::addView,
+) : Hooks {
+    enum class State { Idle, Listening, Thinking, Working, Paused, Error, Done }
+
+    // main
+    var state = State.Idle; private set
+    var step: String? = null; private set
+    var caption: String? = null; private set
+    /** The last task failed: its error stays up until the next task starts. */
+    private var failed = false
+
+    private val wm = service.getSystemService(WindowManager::class.java)
+    private val main = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "overlay", e) })
+    /** task() calls started from the task box; Stop cancels them (a task still being set up). */
+    private val pending: MutableSet<Job> = ConcurrentHashMap.newKeySet()
+    @Volatile private var closed = false
+
+    private val dm = service.resources.displayMetrics
+    private fun dp(v: Number) = (v.toFloat() * dm.density).roundToInt()
+    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, dm)
+    private fun display(): Rect = wm.maximumWindowMetrics.bounds
+
+    private fun ui(block: () -> Unit) {
+        main.post { if (!closed) try { block() } catch (e: Exception) { Log.w(TAG, "overlay view", e) } }
+    }
+
+    // ---- own windows and their rectangles (main) ----------------------------------------------
+
+    private class Shown(val lp: WindowManager.LayoutParams) { var off: Point? = null; var rect = Rect() }
+
+    /** This app's windows that take touches. The ink layer is not here: it takes none. */
+    private val shown = mutableMapOf<View, Shown>()
+    private val listened: MutableSet<View> = Collections.newSetFromMap(WeakHashMap())
+
+    private fun publish() { service.ownRects = shown.values.map { Rect(it.rect) } }
+
+    private fun params(flags: Int) = WindowManager.LayoutParams(
+        0, 0, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+        flags or FLAG_NOT_TOUCH_MODAL or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT,
+    ).apply { gravity = Gravity.TOP or Gravity.START; fitInsetsTypes = 0 }
+
+    /** Where the window at `s.lp` is on screen; before its first layout, also as far lower as the status bar is high. */
+    private fun predicted(s: Shown): Rect {
+        val r = Rect(s.lp.x, s.lp.y, s.lp.x + s.lp.width, s.lp.y + s.lp.height)
+        val off = s.off
+        if (off != null) r.offset(off.x, off.y)
+        else r.bottom += wm.currentWindowMetrics.windowInsets.getInsets(WindowInsets.Type.statusBars()).top
+        return r
+    }
+
+    private fun size(v: View, lp: WindowManager.LayoutParams) {
+        val d = display()
+        v.measure(View.MeasureSpec.makeMeasureSpec(d.width(), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(d.height(), View.MeasureSpec.AT_MOST))
+        lp.width = v.measuredWidth
+        lp.height = v.measuredHeight
+    }
+
+    private fun place(lp: WindowManager.LayoutParams, x: Int, y: Int) {
+        val d = display()
+        lp.x = x.coerceIn(0, (d.width() - lp.width).coerceAtLeast(0))
+        lp.y = y.coerceIn(0, (d.height() - lp.height).coerceAtLeast(0))
+    }
+
+    /** Shows a window that takes touches; its rectangle is own before it shows (rule 5). Throws when it cannot be shown. */
+    private fun show(v: View, x: Int, y: Int, flags: Int, soft: Int = 0) {
+        val lp = params(flags).apply { softInputMode = soft }
+        size(v, lp)
+        place(lp, x, y)
+        val s = Shown(lp).also { it.rect = predicted(it) }
+        shown[v] = s
+        publish()
+        try { addWindow(v, lp) } catch (e: Exception) { shown.remove(v); publish(); throw e }
+        if (listened.add(v)) v.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> exact(v) }
+    }
+
+    /** The window's real place, from the view (an overlay can land lower than asked: README, "Device facts"). */
+    private fun exact(v: View) {
+        val s = shown[v] ?: return
+        if (!v.isAttachedToWindow) return
+        val p = IntArray(2).also(v::getLocationOnScreen)
+        s.off = Point(p[0] - s.lp.x, p[1] - s.lp.y)
+        s.rect = Rect(p[0], p[1], p[0] + v.width, p[1] + v.height)
+        publish()
+    }
+
+    /** Moves or resizes a shown window. Both places are own until it has moved. */
+    private fun move(v: View, x: Int, y: Int) {
+        val s = shown[v] ?: return
+        size(v, s.lp)
+        place(s.lp, x, y)
+        s.rect = Rect(s.rect).apply { union(predicted(s)) }
+        publish()
+        wm.updateViewLayout(v, s.lp)
+        // ponytail: the new place alone from the next main-loop turn, which can be a display frame before
+        // the window is there. Keep the union until the window list shows the move if that ever matters.
+        v.post { if (shown[v] === s) { s.rect = predicted(s); publish() } }
+    }
+
+    private fun hide(v: View) {
+        if (shown.remove(v) == null) return
+        try { wm.removeViewImmediate(v) } catch (e: Exception) { Log.w(TAG, "remove", e) }
+        publish()
+    }
+
+    // ---- views ------------------------------------------------------------------------------
+
+    private fun panel() = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(Tuning.CORNER_DP).toFloat() }
+
+    private fun text(size: Float, bold: Boolean = false) = TextView(service).apply {
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
+        if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+
+    private fun button(label: String, colour: Int, onClick: () -> Unit) = Button(service).apply {
+        text = label
+        isAllCaps = false
+        setTextColor(Color.WHITE)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
+        background = GradientDrawable().apply { setColor(colour); cornerRadius = dp(Tuning.CORNER_DP).toFloat() }
+        minHeight = dp(Tuning.TOUCH_DP); minimumHeight = dp(Tuning.TOUCH_DP)
+        minWidth = dp(Tuning.TOUCH_DP * 2); minimumWidth = dp(Tuning.TOUCH_DP * 2)
+        setOnClickListener { onClick() }
+    }
+
+    private fun column(padded: Boolean = true) = LinearLayout(service).apply {
+        orientation = LinearLayout.VERTICAL
+        if (padded) { val p = dp(Tuning.PAD_DP); setPadding(p, p, p, p); background = panel() }
+    }
+
+    private fun spaced() = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        .apply { topMargin = dp(Tuning.PAD_DP / 2) }
+
+    // ---- start and end ------------------------------------------------------------------------
+
+    /** Main thread: the ink layer, the bubble, and the ink worker. */
+    fun start() {
+        val ink = InkView(service)
+        val lp = params(FLAG_NOT_TOUCHABLE or FLAG_NOT_FOCUSABLE).apply {
+            width = WindowManager.LayoutParams.MATCH_PARENT; height = WindowManager.LayoutParams.MATCH_PARENT
+        }
+        try { addWindow(ink, lp); inkView = ink } catch (e: Exception) { Log.w(TAG, "no ink layer: marks are not drawn", e) }
+        render()
+        scope.launch { for (m in inks) draw(m) }
+        scope.launch { recheck() }
+    }
+
+    /** Main thread (onDestroy, or a test replacing this overlay): every window down, every pending task() cancelled. */
+    fun close() {
+        closed = true
+        scope.cancel()
+        pending.forEach { it.cancel() }
+        main.removeCallbacksAndMessages(null)
+        shown.keys.toList().forEach(::hide)
+        inkView?.let { runCatching { wm.removeViewImmediate(it) } }
+        inkView = null
+        box = null; pill = null
+        publish()
+    }
+
+    // ---- the bubble and Stop: one window ------------------------------------------------------
+
+    /** `info` is the bubble proper (state, step, caption); `stop` shows below it while a task runs. */
+    internal inner class Bubble {
+        val root = column()
+        val info = column(padded = false)
+        val title = text(Tuning.TEXT_SP, bold = true)
+        val step = text(Tuning.SMALL_SP)
+        val caption = text(Tuning.SMALL_SP).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
+        val stop = button("Stop", STOP) { stopNow() }.apply {
+            contentDescription = "Stop the task"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.STOP_SP)
+        }
+
+        init {
+            listOf(title, step, caption).forEach { it.maxWidth = dp(Tuning.BUBBLE_MAX_DP); info.addView(it) }
+            info.minimumWidth = dp(Tuning.TOUCH_DP); info.minimumHeight = dp(Tuning.TOUCH_DP)
+            info.isClickable = true
+            info.setOnClickListener { if (box == null) openBox() else closeBox() }  // openBox does nothing while Stop shows
+            info.setOnTouchListener(Drag())
+            root.addView(info)
+            root.addView(stop, spaced())
+        }
+    }
+
+    internal val bubble by lazy { Bubble() }
+    /** main. False hides the bubble (tests of earlier phases); Stop still shows while a task runs. */
+    private var bubbleOn = true
+    /** main. Tasks running now, each with its claim on Stop. */
+    private var claims = 0
+    /** main. Where the bubble was when it was last taken down. */
+    private var lastAt: Point? = null
+
+    /** Main thread. Shows or hides the bubble. */
+    fun showBubble(on: Boolean) {
+        bubbleOn = on
+        if (!on) closeBox()
+        render()
+    }
+
+    /** Main thread: the window as the state, the claims and [bubbleOn] want it. Throws nothing. */
+    private fun render() {
+        val b = bubble
+        b.title.text = state.name
+        b.step.text = step.orEmpty(); b.step.visibility = if (step.isNullOrEmpty()) View.GONE else View.VISIBLE
+        b.caption.text = caption.orEmpty(); b.caption.visibility = if (caption.isNullOrEmpty()) View.GONE else View.VISIBLE
+        b.info.contentDescription = listOfNotNull("Freefall: ${state.name}", step, caption, "Tap to give a task").joinToString(". ")
+        b.info.visibility = if (bubbleOn) View.VISIBLE else View.GONE
+        b.stop.visibility = if (claims > 0) View.VISIBLE else View.GONE
+        if (claims > 0) closeBox() // nothing of ours covers Stop
+        val s = shown[b.root]
+        if (!bubbleOn && claims == 0) {
+            if (s != null) { lastAt = Point(s.lp.x, s.lp.y); hide(b.root) }
+            return
+        }
+        val d = display()
+        if (s == null) {
+            val at = lastAt
+            size(b.root, params(0))
+            try {
+                show(b.root, at?.x ?: d.width(), at?.y ?: (d.height() / 2 - b.root.measuredHeight / 2), FLAG_NOT_FOCUSABLE)
+            } catch (e: Exception) {
+                Log.w(TAG, "the bubble cannot be shown", e)
+            }
+            return
+        }
+        // At the right edge it stays there as it grows or shrinks.
+        val atRight = s.lp.x + s.lp.width >= d.width() - 1
+        size(b.root, s.lp)
+        move(b.root, if (atRight) d.width() else s.lp.x, s.lp.y)
+    }
+
+    /** Drags the bubble's window; a touch that does not move is a click. */
+    private inner class Drag : View.OnTouchListener {
+        private val slop = ViewConfiguration.get(service).scaledTouchSlop
+        private var x0 = 0f; private var y0 = 0f; private var lx = 0; private var ly = 0; private var dragging = false
+        override fun onTouch(view: View, e: MotionEvent): Boolean {
+            val s = shown[bubble.root] ?: return false
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { x0 = e.rawX; y0 = e.rawY; lx = s.lp.x; ly = s.lp.y; dragging = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - x0; val dy = e.rawY - y0
+                    if (!dragging && dx * dx + dy * dy > slop * slop) dragging = true
+                    if (dragging) move(bubble.root, lx + dx.roundToInt(), ly + dy.roundToInt())
+                }
+                MotionEvent.ACTION_UP -> if (!dragging) view.performClick()
+            }
+            return true
+        }
+    }
+
+    // ---- Stop (rule 7) ------------------------------------------------------------------------
+
+    /**
+     * One task's claim on Stop, taken by [FreefallService.task] whoever gave the task. Stop shows
+     * while any claim is held. Returns the claim's release (any thread, once or more), or null when
+     * Stop cannot be shown. A new task also clears the last one's error.
+     */
+    suspend fun claimStop(): (() -> Unit)? = withContext(Dispatchers.Main) {
+        if (closed) return@withContext null
+        claims++
+        if (failed) { failed = false; state = State.Thinking; caption = null }
+        render()
+        if (shown[bubble.root] == null) {
+            claims--
+            render()
+            return@withContext null
+        }
+        val once = AtomicBoolean()
+        val release: () -> Unit = { if (once.compareAndSet(false, true)) ui { claims--; render() } }
+        release
+    }
+
+    /** The user's Stop (the button, or Volume Down twice): a task still being set up is cancelled, then the session stops. */
+    fun stopNow() {
+        pending.forEach { it.cancel() }
+        scope.launch { service.stop() }
+    }
+
+    // ---- the task box -------------------------------------------------------------------------
+
+    internal class Box(val root: View, val text: EditText, val modes: Map<Mode, RadioButton>, val whole: RadioButton, val thisApp: RadioButton, val go: Button)
+    /** main */
+    internal var box: Box? = null; private set
+
+    /** Main thread. The task box: rule 1, Dry-run and Whole phone unless the user picks otherwise. */
+    internal fun openBox() {
+        // The box would cover Stop, and a task is running anyway.
+        if (box != null || closed || claims > 0) return
+        val root = column()
+        val edit = EditText(service).apply {
+            hint = "What should Freefall do?"
+            contentDescription = "Task"
+            setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
+            minHeight = dp(Tuning.TOUCH_DP)
+            minWidth = dp(Tuning.BOX_DP)
+            isSingleLine = true
+        }
+        fun radio(label: String) = RadioButton(service).apply {
+            text = label; setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
+            minHeight = dp(Tuning.TOUCH_DP); id = View.generateViewId()
+        }
+        val modes = linkedMapOf(
+            Mode.DryRun to radio("Dry-run: shows the steps, does nothing"),
+            Mode.Guide to radio("Guide: points, does nothing"),
+            Mode.Background to radio("Background: acts inside this app"),
+            Mode.Drive to radio("Drive: touches the screen"),
+        )
+        val modeGroup = RadioGroup(service).apply { contentDescription = "Mode"; modes.values.forEach(::addView) }
+        val whole = radio("Whole phone")
+        val thisApp = radio("This app")
+        val scopeGroup = RadioGroup(service).apply { contentDescription = "Scope"; addView(whole); addView(thisApp) }
+        modes.getValue(Mode.DryRun).isChecked = true // rule 1
+        whole.isChecked = true
+        // Background acts only inside one app.
+        modes.getValue(Mode.Background).setOnCheckedChangeListener { _, on -> if (on) thisApp.isChecked = true }
+        lateinit var b: Box
+        val go = button("Go", GO) { go(b) }.apply { contentDescription = "Give the task" }
+        b = Box(root, edit, modes, whole, thisApp, go)
+        val buttons = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(go)
+            addView(button("Close", GREY) { closeBox() }.apply { contentDescription = "Close the task box" },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
+        }
+        root.addView(edit)
+        root.addView(modeGroup, spaced())
+        root.addView(scopeGroup, spaced())
+        root.addView(buttons, spaced())
+        val d = display()
+        try {
+            // Focusable: it takes the keyboard while it is open, and only then.
+            show(root, d.width(), d.height() / 8, 0, WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            box = b
+            edit.requestFocus()
+            // The keyboard is asked for once the window has the focus: asked before, it is ignored ("not served").
+            // The system sometimes drops that request (PHASE_SERVER_UPDATE_CLIENT_VISIBILITY) while the window
+            // still counts it as made, and then even a tap on the field brings no keyboard: so while the
+            // keyboard is not up, it is hidden and asked for again (README, Device facts).
+            fun ask(n: Int) {
+                if (box?.text !== edit || !edit.hasWindowFocus() || !edit.hasFocus()) return
+                if (service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) return
+                val c = edit.windowInsetsController ?: return
+                if (n > 0) c.hide(WindowInsets.Type.ime())
+                c.show(WindowInsets.Type.ime())
+                if (n + 1 < Tuning.KEYBOARD_TRIES) main.postDelayed({ ask(n + 1) }, Tuning.KEYBOARD_RETRY_MS)
+            }
+            edit.viewTreeObserver.addOnWindowFocusChangeListener { has -> if (has) ask(0) }
+        } catch (e: Exception) {
+            Log.w(TAG, "the task box cannot be shown", e)
+        }
+    }
+
+    private fun closeBox() {
+        val b = box ?: return
+        box = null
+        service.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(b.text.windowToken, 0)
+        hide(b.root)
+    }
+
+    private fun go(b: Box) {
+        val text = b.text.text.toString().trim()
+        if (text.isEmpty()) return
+        val mode = b.modes.entries.first { it.value.isChecked }.key
+        val thisApp = b.thisApp.isChecked
+        closeBox()
+        give(text, mode, thisApp)
+    }
+
+    /**
+     * Gives a task off the main thread, once the box and the keyboard are down. A refusal (no
+     * consent, no Stop, no app in front) shows as an error.
+     */
+    internal fun give(text: String, mode: Mode, thisApp: Boolean): Job {
+        val j = scope.launch {
+            try {
+                withTimeoutOrNull(Tuning.KEYBOARD_GONE_MS) {
+                    while (service.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) delay(50)
+                }
+                service.task(text, mode, thisApp, service.driveConsent)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error("refused", e.message ?: e.toString())
+            }
+        }
+        pending += j
+        j.invokeOnCompletion { pending -= j }
+        return j
+    }
+
+    // ---- the confirmation pill (rule 6) -------------------------------------------------------
+
+    internal class Pill(val root: View, val allow: Button, val cancel: Button, val tick: Runnable)
+    /** main */
+    internal var pill: Pill? = null; private set
+    private val pillTurn = Mutex()
+
+    /**
+     * Throws when the pill cannot be shown: that is no. The session cancels this call when its time
+     * is up or on Stop, and the pill comes down in `finally`. One pill at a time.
+     */
+    override suspend fun confirm(summary: String, countdownS: Double): Boolean = pillTurn.withLock {
+        val answer = CompletableDeferred<Boolean>()
+        var p: Pill? = null
+        try {
+            withContext(Dispatchers.Main) { p = openPill(summary, countdownS, answer) }
+            answer.await()
+        } finally {
+            withContext(NonCancellable + Dispatchers.Main) { p?.let(::closePill) }
+        }
+    }
+
+    private fun openPill(summary: String, countdownS: Double, answer: CompletableDeferred<Boolean>): Pill {
+        check(!closed) { "the overlay is closed" }
+        val root = column()
+        val what = text(Tuning.TEXT_SP, bold = true).apply { text = summary; maxWidth = dp(Tuning.BOX_DP); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        val left = text(Tuning.SMALL_SP)
+        val shownAt = SystemClock.uptimeMillis()
+        val end = shownAt + (countdownS * 1000).toLong()
+        // An Allow in the pill's first moment is not counted: it may be a touch meant for what was there before.
+        val allow = button("Allow", GO) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
+            .apply { contentDescription = "Allow: $summary" }
+        val cancel = button("Cancel", GREY) { answer.complete(false) }.apply { contentDescription = "Cancel: $summary" }
+        val row = LinearLayout(service).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(allow)
+            addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
+        }
+        root.addView(what); root.addView(left, spaced()); root.addView(row, spaced())
+        val tick = object : Runnable {
+            override fun run() {
+                val ms = end - SystemClock.uptimeMillis()
+                left.text = "${ceil(ms / 1000.0).toInt().coerceAtLeast(0)} s to answer"
+                if (ms <= 0) answer.complete(false) else main.postDelayed(this, Tuning.COUNTDOWN_TICK_MS)
+            }
+        }
+        tick.run()
+        val d = display()
+        val p = Pill(root, allow, cancel, tick)
+        try {
+            size(root, params(0))
+            // Top, or bottom when the bubble is there: the pill never covers Stop.
+            // ponytail: two places; a bubble taller than the screen's middle third could meet both. Place by free space if it grows.
+            val top = d.height() / 10
+            val bub = shown[bubble.root]?.rect
+            val y = if (bub != null && bub.top < top + root.measuredHeight && bub.bottom > top) d.height() - top - root.measuredHeight else top
+            show(root, (d.width() - root.measuredWidth) / 2, y, FLAG_NOT_FOCUSABLE)
+        } catch (e: Exception) {
+            main.removeCallbacks(tick)
+            throw e
+        }
+        pill = p
+        return p
+    }
+
+    private fun closePill(p: Pill) {
+        main.removeCallbacks(p.tick)
+        hide(p.root)
+        if (pill === p) pill = null
+    }
+
+    // ---- hooks: main-thread state, posted ----------------------------------------------------
+
+    override fun label(label: String, detail: String?) = ui {
+        val known = State.entries.firstOrNull { it.name == label }
+        if (known != null && !failed) state = known
+        step = detail ?: label.takeIf { known == null }
+        render()
+    }
+
+    override fun say(text: String) = ui { caption = text; render() }
+
+    override fun task(update: TaskUpdated) = ui {
+        if (update.state == "done" && !failed) state = State.Done
+        render()
+    }
+
+    override fun error(code: String, message: String) = ui {
+        failed = true
+        state = State.Error
+        caption = message
+        render()
+    }
+
+    override fun ink(mark: Ink) { inks.trySend(mark) }
+
+    // ---- ink ----------------------------------------------------------------------------------
+
+    /** One mark, screen pixels. `box` is the shape's own area; `label` goes in `labelBox`. */
+    internal data class Mark(
+        val kind: String, val box: RectF, val label: String?, val labelBox: RectF?, val until: Long,
+        val a: PointF? = null, val b: PointF? = null,
+    ) {
+        /** Everything it paints. */
+        val bounds: RectF get() = RectF(box).apply { labelBox?.let(::union) }
+    }
+
+    private val inks = Channel<Ink>(Channel.UNLIMITED)
+    private var inkView: InkView? = null
+    private val live = MutableStateFlow(0)
+    /** Measures labels on the ink worker (a Paint is not shared between threads). */
+    private val measure = Paint().apply { textSize = sp(Tuning.TEXT_SP) }
+
+    /** Main thread: the marks on screen now. */
+    internal fun marks(): List<Mark> = inkView?.live().orEmpty()
+
+    /** The ink worker: one mark after the other, so a clear removes what came before it. */
+    private suspend fun draw(m: Ink) {
+        if (m is Ink.Clear) { withContext(Dispatchers.Main) { inkView?.clear() }; return }
+        if (inkView == null) return
+        val mark = markOf(m) ?: return
+        // Rule 4: password fields read now, off the main thread. Unreadable: nothing is drawn.
+        val pw = passwords()
+        if (pw == null || pw.any { RectF.intersects(RectF(it), mark.bounds) }) {
+            Log.i(TAG, "a mark is not drawn: ${if (pw == null) "the screen cannot be read" else "it is over a password field"}")
+            return
+        }
+        withContext(Dispatchers.Main) { inkView?.add(mark) }
+    }
+
+    /**
+     * Rule 4 while marks stay up: a password field that comes under one takes it down.
+     * ponytail: a field that comes and goes again within one interval can be drawn over for that
+     * long. If that matters, recheck on the service's accessibility events too.
+     */
+    private suspend fun recheck() {
+        while (true) {
+            live.first { it > 0 }
+            delay(Tuning.INK_RECHECK_MS)
+            val pw = passwords()
+            withContext(Dispatchers.Main) { inkView?.keep { m -> pw != null && pw.none { RectF.intersects(RectF(it), m.bounds) } } }
+        }
+    }
+
+    /** Every password field of every other app's window now, or null when any tree cannot be read. */
+    private fun passwords(): List<Rect>? {
+        val ws = service.readWindows() ?: return null
+        val out = mutableListOf<Rect>()
+        for (w in ws) {
+            if (w.pkg == service.packageName) continue
+            val root = w.root ?: return null
+            try { readTree(root, null, out) } catch (_: TreeUnreadable) { return null }
+        }
+        return out
+    }
+
+    private fun markOf(m: Ink): Mark? {
+        val now = SystemClock.uptimeMillis()
+        val guide = now + Tuning.GUIDE_MARK_MS
+        val r = dp(Tuning.INK_DOT_DP).toFloat()
+        fun dot(x: Double, y: Double) = RectF(x.toFloat() - r, y.toFloat() - r, x.toFloat() + r, y.toFloat() + r)
+        fun rect(q: List<Double>) = RectF(q[0].toFloat(), q[1].toFloat(), (q[0] + q[2]).toFloat(), (q[1] + q[3]).toFloat())
+        fun mark(kind: String, box: RectF, label: String?, until: Long, a: PointF? = null, b: PointF? = null) =
+            Mark(kind, box, label?.takeIf { it.isNotBlank() }, label?.takeIf { it.isNotBlank() }?.let { labelBox(it, box, kind == "text") }, until, a, b)
+        fun line(kind: String, a: PointF, b: PointF, label: String?, until: Long) =
+            mark(kind, RectF(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y)).apply { inset(-r, -r) }, label, until, a, b)
+        return when (m) {
+            is Ink.Point -> mark("point", dot(m.x, m.y), m.label, guide)
+            // `point #N`: the element outlined 4 px out, as the Mac does (ClientSession.show).
+            is Ink.Outline -> mark("outline", rect(m.rect).apply { inset(-4f, -4f) }, m.label, guide)
+            is Ink.Circle -> mark("circle", RectF((m.x - m.r).toFloat(), (m.y - m.r).toFloat(), (m.x + m.r).toFloat(), (m.y + m.r).toFloat()), null, guide)
+            is Ink.Arrow -> line("arrow", PointF(m.x1.toFloat(), m.y1.toFloat()), PointF(m.x2.toFloat(), m.y2.toFloat()), null, guide)
+            is Ink.Highlight -> mark("highlight", rect(m.rect), null, guide)
+            is Ink.Planned -> planned(m.gesture, now + Tuning.INK_TTL_MS, ::dot, ::mark, ::line)
+            is Ink.Draw -> {
+                // As the Mac draws `ink.draw` (ClientSession.ink): x, y the top-left corner, w (or r*2, or 40),
+                // h (or w), in frame pixels, through the frame's mapping.
+                val map = m.mapping ?: return null
+                val p = org.json.JSONObject(m.draw.params.toString())
+                fun num(k: String) = p.optDouble(k).takeIf { it.isFinite() }
+                val x = num("x") ?: 0.0; val y = num("y") ?: 0.0
+                val w = num("w") ?: num("r")?.let { it * 2 } ?: 40.0
+                val h = num("h") ?: w
+                fun sx(v: Double) = map.toScreenX(floor(v).toInt()).toFloat()
+                fun sy(v: Double) = map.toScreenY(floor(v).toInt()).toFloat()
+                val box = RectF(sx(x), sy(y), sx(x + w), sy(y + h))
+                val label = p.optString("text").takeIf { p.has("text") }
+                val until = now + (m.draw.ttlMs ?: Tuning.INK_TTL_MS)
+                // ponytail: four shapes cover the brain's ink (rect, circle); anything else is drawn as a box.
+                when (m.draw.shape) {
+                    "circle", "ellipse", "oval" -> mark("circle", box, label, until)
+                    "arrow", "line" -> line("arrow", PointF(box.left, box.top), PointF(box.right, box.bottom), label, until)
+                    "highlight" -> mark("highlight", box, label, until)
+                    else -> mark("outline", box, label, until)
+                }
+            }
+            Ink.Clear -> null
+        }
+    }
+
+    /** Dry-run's marker: where the step would have acted, and what it would have done. */
+    private fun planned(
+        g: Gesture, until: Long, dot: (Double, Double) -> RectF,
+        mark: (String, RectF, String?, Long, PointF?, PointF?) -> Mark, line: (String, PointF, PointF, String?, Long) -> Mark,
+    ): Mark {
+        val what = "Dry-run: ${g.describe()}"
+        return when (g) {
+            is Gesture.Tap -> mark("plan", dot(g.x, g.y), what, until, null, null)
+            is Gesture.LongPress -> mark("plan", dot(g.x, g.y), what, until, null, null)
+            is Gesture.DoubleTap -> mark("plan", dot(g.x, g.y), what, until, null, null)
+            is Gesture.Scroll -> mark("plan", dot(g.x, g.y), what, until, null, null)
+            is Gesture.Drag -> line("arrow", PointF(g.x1.toFloat(), g.y1.toFloat()), PointF(g.x2.toFloat(), g.y2.toFloat()), what, until)
+            // No place on screen: the words alone, under the status bar.
+            else -> { val d = display(); val y = d.height() / 12f; mark("text", RectF(0f, y, d.width().toFloat(), y), what, until, null, null) }
+        }
+    }
+
+    /** Where a label goes: under the shape (or on it, for text alone), on screen. */
+    private fun labelBox(label: String, box: RectF, on: Boolean): RectF {
+        val pad = dp(Tuning.PAD_DP / 2).toFloat()
+        val w = measure.measureText(label) + 2 * pad
+        val h = measure.fontSpacing + 2 * pad
+        val d = display()
+        val left = (box.centerX() - w / 2).coerceIn(0f, (d.width() - w).coerceAtLeast(0f))
+        val top = if (on) box.centerY() - h / 2 else box.bottom + pad
+        return RectF(left, top, left + w, top + h)
+    }
+
+    /** The full-screen layer that draws the marks. It takes no touches and no focus. */
+    private inner class InkView(c: Context) : View(c) {
+        private val marks = mutableListOf<Mark>()
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(Tuning.INK_STROKE_DP).toFloat(); color = INK }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = INK }
+        private val soft = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = INK and 0x00FFFFFF or 0x55000000 }
+        private val dashed = Paint(stroke).apply { pathEffect = DashPathEffect(floatArrayOf(dp(6).toFloat(), dp(4).toFloat()), 0f) }
+        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sp(Tuning.TEXT_SP); color = Color.WHITE }
+        private val labelBack = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PANEL }
+
+        init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+        fun live(): List<Mark> { expire(); return marks.toList() }
+        fun add(m: Mark) { marks += m; changed() }
+        fun clear() { marks.clear(); changed() }
+        fun keep(ok: (Mark) -> Boolean) { if (marks.removeAll { !ok(it) }) changed() }
+
+        private fun expire() { if (marks.removeAll { it.until <= SystemClock.uptimeMillis() }) live.value = marks.size }
+        private fun changed() { live.value = marks.size; invalidate() }
+
+        override fun onDraw(canvas: Canvas) {
+            expire()
+            val at = IntArray(2).also(::getLocationOnScreen)
+            canvas.save()
+            canvas.translate(-at[0].toFloat(), -at[1].toFloat())
+            for (m in marks) {
+                when (m.kind) {
+                    "point" -> canvas.drawOval(m.box, fill)
+                    "plan" -> canvas.drawOval(m.box, dashed)
+                    "outline" -> canvas.drawRect(m.box, stroke)
+                    "circle" -> canvas.drawOval(m.box, stroke)
+                    "highlight" -> canvas.drawRect(m.box, soft)
+                    "arrow" -> arrow(canvas, m.a!!, m.b!!)
+                }
+                val lb = m.labelBox ?: continue
+                canvas.drawRoundRect(lb, dp(Tuning.CORNER_DP).toFloat(), dp(Tuning.CORNER_DP).toFloat(), labelBack)
+                canvas.drawText(m.label!!, lb.left + dp(Tuning.PAD_DP / 2), lb.top + dp(Tuning.PAD_DP / 2) - label.ascent(), label)
+            }
+            canvas.restore()
+            marks.minOfOrNull { it.until }?.let { postInvalidateDelayed((it - SystemClock.uptimeMillis()).coerceAtLeast(16)) }
+        }
+
+        private fun arrow(c: Canvas, a: PointF, b: PointF) {
+            c.drawLine(a.x, a.y, b.x, b.y, stroke)
+            val t = atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
+            val len = dp(Tuning.INK_DOT_DP * 2).toFloat()
+            for (s in listOf(-0.5, 0.5)) c.drawLine(b.x, b.y, b.x - len * cos(t + s).toFloat(), b.y - len * sin(t + s).toFloat(), stroke)
+        }
+    }
+
+    companion object {
+        private const val TAG = "Freefall"
+        private const val PANEL = 0xEE202124.toInt()
+        private const val GO = 0xFF1A73E8.toInt()
+        private const val GREY = 0xFF5F6368.toInt()
+        private const val STOP = 0xFFD93025.toInt()
+        /** The marks' colour: far from the fixture's blue, cover pink and password yellow. */
+        internal const val INK = 0xFF00C853.toInt()
+    }
+}

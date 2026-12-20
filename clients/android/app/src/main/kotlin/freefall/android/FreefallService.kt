@@ -3,6 +3,7 @@ package freefall.android
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -84,7 +85,34 @@ class FreefallService : AccessibilityService() {
     override fun onServiceConnected() {
         // One source for the debounce: the config's value is replaced by Tuning's.
         serviceInfo = serviceInfo.apply { notificationTimeout = Tuning.EVENT_DEBOUNCE_MS }
+        overlay = Overlay(this).also { it.start(); hooks = it }
         current.value = this
+    }
+
+    /**
+     * The bubble, the pill, Stop and the ink layer (Phase 6); main thread. Tests may replace it (close
+     * the old one first). Stop goes through it, never through [hooks], which tests replace.
+     */
+    @Volatile internal var overlay: Overlay? = null
+
+    /** The user's consent to Drive, which [Overlay]'s task box passes on (Phase 7 sets it). */
+    @Volatile var driveConsent = false
+
+    private var lastVolumeDown = 0L
+
+    /** Volume Down twice within [Tuning.DOUBLE_PRESS_MS] is Stop while a task runs. Observed only: the volume still changes. */
+    public override fun onKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val t = event.eventTime
+            if (t - lastVolumeDown <= Tuning.DOUBLE_PRESS_MS && captures?.isActive == true) {
+                lastVolumeDown = 0L
+                Log.i(TAG, "Stop: Volume Down twice")
+                overlay?.stopNow() ?: scope.launch { stop() }
+            } else {
+                lastVolumeDown = t
+            }
+        }
+        return false
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -103,6 +131,8 @@ class FreefallService : AccessibilityService() {
     override fun onDestroy() {
         current.compareAndSet(this, null)
         gone = true
+        overlay?.close() // its windows, and every task() it started that is still being set up
+        overlay = null
         scope.cancel() // frames and commands end here
         // ponytail: the one coroutine that outlives this instance. It closes the open session's socket,
         // which the cancelled scope does not do (the session's read loop just ends). It waits for a task()
@@ -130,7 +160,7 @@ class FreefallService : AccessibilityService() {
     private val lock = Mutex()
     @Volatile private var gone = false // destroyed: the system never connects this instance again
     private var open: Open? = null
-    private var captures: Job? = null
+    @Volatile private var captures: Job? = null
 
     private class Open(val key: List<Any?>, val session: Session, val watch: Watch)
 
@@ -175,12 +205,26 @@ class FreefallService : AccessibilityService() {
      * Gives the brain a task. A new session when mode, scope, target or brain changed, else the open
      * one. This app scope (`thisApp`) binds the app in front now. Throws SessionRefused when the
      * brain is not ours or consent is no; IllegalStateException when This app finds no app in front
-     * or the service is off. A call that is cancelled (the user backs out of the consent question)
-     * leaves no session open. A text the brain refuses, such as one given while a task runs, comes
+     * or the service is off, and in Background or Drive when the Stop button cannot be shown (rule 7).
+     * Stop shows from here until the task's frames end, whoever gave the task. A call that is
+     * cancelled (the user backs out of the consent question) leaves no session open. A text the brain refuses, such as one given while a task runs, comes
      * back through [Hooks.error] and leaves the running task as it is.
      */
     suspend fun task(text: String, mode: Mode = Mode.DryRun, thisApp: Boolean = false, driveConsent: Boolean = false): Unit = lock.withLock {
         alive()
+        // Rule 7: Stop shows while the task runs, in every mode, and an acting mode needs it.
+        val release = overlay?.claimStop()
+        if (release == null && (mode == Mode.Background || mode == Mode.Drive)) throw IllegalStateException("the Stop button cannot be shown, so $mode is off")
+        var handed = false
+        try {
+            handed = begin(text, mode, thisApp, driveConsent, release ?: {})
+        } finally {
+            if (!handed) release?.invoke()
+        }
+    }
+
+    /** [task] with its Stop claim; true once the claim went to the task's frame loop, which releases it when it ends. */
+    private suspend fun begin(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, release: () -> Unit): Boolean {
         val target = if (thisApp) frontTarget() ?: throw IllegalStateException("no app in front to limit the task to") else null
         val b = startedBrain()
         alive()
@@ -219,6 +263,7 @@ class FreefallService : AccessibilityService() {
             loop.cancel()
         }
         captures = frames
+        frames.invokeOnCompletion { release() }
         try {
             if (!o.session.stopped) withTimeoutOrNull(Tuning.FIRST_FRAME_WAIT_MS) { first.await() }
             alive()
@@ -230,6 +275,7 @@ class FreefallService : AccessibilityService() {
         } finally {
             if (!sent.isCompleted) frames.cancel() // no text went out: no frames either
         }
+        return true
     }
 
     /** Frames run until the brain has been idle for a moment, or never reacts to the text, or the session ends. */

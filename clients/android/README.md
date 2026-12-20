@@ -396,6 +396,93 @@ No test covers these:
   window.
 - **A real touch that cancels a gesture** (`onCancelled`, then the nack): see "Device facts".
 
+## Overlay and control (phase 6)
+
+Files: `app/.../Overlay.kt` (every window of this phase, and the hooks), `FreefallService.kt` (the
+overlay's start and end, the Stop claim in `task()`, Volume Down, `driveConsent`), `Tuning.kt`
+(sizes and timings), `app/build.gradle.kts` (kotlinx-serialization-json, to read `ink.draw`'s
+JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test brain, moved out of
+`ActingTest` so both classes share it).
+
+### How it works
+
+- **Windows.** All are `TYPE_ACCESSIBILITY_OVERLAY`, added by the service: no "display over other
+  apps" permission, and the manifest still asks only for `INTERNET`. Every one has
+  `FLAG_NOT_TOUCH_MODAL`. Plain framework views, sizes in dp, text in sp, touch targets at least
+  48 dp, a content description on everything that takes a tap.
+- **Bubble.** One window holds the bubble (state, step label, latest `say`) and, below it, the Stop
+  button. It starts at the right edge, mid height, and can be dragged. A tap opens the task box.
+  The hooks only post to the main thread; nothing on the main thread waits for the session.
+- **Task box.** A text field, the mode (Dry-run checked, rule 1), the scope (Whole phone checked),
+  Go and Close. Picking Background checks This app. The box is the only focusable window, so it
+  takes the keyboard while it is open and never otherwise; the keyboard is asked for once the
+  window has the focus, and asked again while it is not up (see "Device facts"). Go closes the
+  box, waits (at most 1 s) for the keyboard's window to go, then calls `service.task(text, mode, thisApp, service.driveConsent)` off the main thread. A
+  refusal shows as the Error state with its message. `driveConsent` is false until phase 7 sets
+  it, and `consent` is still the default no (`Hooks`), so a task from the box is refused for now
+  unless a test sets the hooks.
+- **Stop.** `task()` takes a claim on Stop whoever calls it (the box or the API), in every mode, and
+  the task's frame loop gives it back when it ends. Stop shows while any claim is held, even with
+  the bubble hidden. When the claim fails (the window cannot be added), Background and Drive are
+  refused with `IllegalStateException` (rule 7); Dry-run and Guide go on. Stop cancels the
+  `task()` calls still being set up, then calls `service.stop()`. While Stop shows, the task box
+  does not open, so nothing of ours covers Stop; the pill goes to the bottom of the screen when the
+  bubble is at the top. Stop does not use `service.hooks`.
+- **Volume Down twice** within 1 s calls the same Stop while a task's frames run. `onKeyEvent`
+  always returns false. See "Device facts": on the emulator the keys never arrive.
+- **Pill.** The summary, a countdown, Allow and Cancel. One at a time. An Allow in its first 500 ms
+  is not counted (the Mac's `approveSettle`). The countdown ending is Cancel; `:core` also gives up
+  after the shorter of `countdown_s` and 10 s and cancels the call, and the pill comes down in
+  `finally`. A pill that cannot be shown throws, which is no (rule 6).
+- **Ink layer.** One full-screen window, `FLAG_NOT_TOUCHABLE` and `FLAG_NOT_FOCUSABLE`. It draws the
+  Dry-run plan (`Ink.Planned`, 1.2 s), `ink.draw` (rect or circle, text, the brain's time to live)
+  and the show lines (6 s; `clear` removes them). Rule 4: before a mark is drawn, every other
+  app's password fields are read off the main thread; a mark that would touch one, or any mark
+  when a tree cannot be read, is not drawn. Every 250 ms while marks are up the check is made
+  again and marks over a field are taken down. `draw` and `draw.visible` are not announced.
+- **Rule 5.** Every window that takes touches is in `service.ownRects` before it is added, and when
+  it moves both places are until the move is done. Own windows are cut out of frames by
+  `visibleScope` (phase 4), and the tree reads only the target's windows, so none of them is in a
+  frame, an element table, or a touch or typing target.
+
+### Notes for phases 7 and 8
+
+- Phase 7: give `service.hooks` a `consent` that asks the user (it runs inside `task()`, which
+  holds the lock: show the question, never call `task()` or `stop()` from it); set
+  `service.driveConsent` from the user's Drive consent; `brainConfig` and `consentStore` as
+  before. The overlay is `service.overlay`; wrap it (`object : Hooks by overlay`) rather than
+  replacing it, or the bubble stops showing the state.
+- Phase 7: `Overlay.showBubble(false)` hides the bubble (Stop still shows while a task runs).
+- Phase 8 (voice): the box is the one place that takes text; a spoken task can call
+  `Overlay.give(text, mode, thisApp)`, which does the same as Go.
+- On a real phone, check the double Volume Down by hand: it could not be tested here.
+
+### Where phase 6 differs from PLAN.md
+
+- PLAN's *verify* that own overlays show in `takeScreenshot`: they do (Stop's red is in the display
+  screenshot), but no frame uses the display screenshot any more (phase 4 builds frames from
+  window pictures), so this is not why they are left out of frames: `visibleScope` leaves them
+  out, and they are black there.
+- PLAN's known limit that marks can show in Whole phone frames does not hold: the ink layer takes
+  no touches, so it is in no window list and in no frame (checked in `guidePointsAndClears`). No
+  `ponytail:` comment for it.
+- Stop is in the bubble's window, not a window of its own.
+- The pill ignores an Allow in its first 500 ms, as the Mac app does.
+- While Stop shows, the task box does not open, and the pill avoids the bubble: PLAN does not say
+  what may cover Stop.
+- Volume Down twice is tested by handing the events to `onKeyEvent`: real presses do not reach it
+  on the emulator.
+
+### Breaks (phase 6)
+
+| Break | Failing tests |
+|---|---|
+| rule 1: Drive checked by default in the box | rule1_theBoxDefaultsToDryRunAndWholePhone |
+| rule 4: no password fields read (`passwords()` gives an empty list) | rule4_noMarkOverAPasswordField (`[secret, below]`) |
+| rule 5: `Screen.grab` given another package and no own rects | rule5_ownWindowsAreBlackInFramesAndInNoTable (the bubble not black in a Whole phone frame) |
+| rule 6: a pill that cannot be shown is not an error | rule6_aPillThatCannotShowIsNo (no reply within 3 s) |
+| rule 7: no Stop check in `task()` | rule7_actingModesAreRefusedWhenStopCannotShow (Background went on to consent) |
+
 ## Test emulator
 
 `./emulator.sh` starts the `freefall_test` AVD headless on port 5584, detached, and returns once
@@ -671,6 +758,31 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   since.
 - An exiting window's tree can briefly fail to read ("a node went away"); the next frame is fine.
 
+### Overlay and control (phase 6, emulator-5584, Android 16)
+
+- **No overlay permission.** The service adds `TYPE_ACCESSIBILITY_OVERLAY` windows with
+  `Settings.canDrawOverlays` false (*verify*, `theBubbleShowsWithoutTheOverlayPermission`).
+- **Own overlays in the display screenshot.** They are there: Stop's red read back as `ffd93025`
+  from `takeScreenshot` (*verify*). In frames they are black.
+- **Marks.** On the display, in no frame of either scope (*verify*).
+- **Volume keys do not reach `onKeyEvent`.** *Verified, negative.* With the service on
+  (`canRequestFilterKeyEvents`, `flagRequestFilterKeyEvents`; `dumpsys accessibility` shows
+  capabilities 169, which has the key-filter bit), neither `input keyevent KEYCODE_VOLUME_DOWN`
+  nor `KEYCODE_A`, nor a console hardware key (`emu event send EV_KEY:KEY_VOLUMEDOWN:1 …`), called
+  `onKeyEvent`; the volume changed and the volume panel showed. The cause was not found. The Stop
+  button stays; a real phone needs a check by hand.
+- **The keyboard for an overlay.** `showSoftInput` before the window has the focus is ignored
+  ("not served"). Asked for when the box's window gets the focus (by `showSoftInput` or by the
+  insets controller's `show(ime())`), it comes up as a rule, but in about one full run of two the
+  system dropped the request (`onFailed at PHASE_SERVER_UPDATE_CLIENT_VISIBILITY`, right after the
+  fixture had come to the front). The window still counted the keyboard as asked for, so a later
+  tap on the field was dropped too (`onCancelled at PHASE_CLIENT_REPORT_REQUESTED_VISIBLE_TYPES`)
+  and no keyboard came at all. The box now checks every 500 ms, up to four tries, and while no
+  keyboard window is listed it hides the keyboard and asks again.
+- **UiAutomation.** `getInstrumentation().uiAutomation` without
+  `FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES` switches this app's service off; tests use
+  `Device.automation`.
+
 ### Commands
 
 ```bash
@@ -681,8 +793,8 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 56 tests and takes about 2 min 45 s: `ActingTest` 27, `EmbeddedBrainTest` 4,
-`SeeingTest` 25. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 70 tests and takes about 3 min 45 s: `ActingTest` 27, `EmbeddedBrainTest` 4,
+`OverlayTest` 14, `SeeingTest` 25. `:core:test` is 40 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five.
 

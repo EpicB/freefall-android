@@ -76,4 +76,35 @@ object Tuning {
     const val NO_REACTION_MS = 10_000L
     /** How long a task waits for its first frame before the text goes anyway. */
     const val FIRST_FRAME_WAIT_MS = 3000L
+
+    // ---- the overlay (Phase 6) ----
+    /** Least size of anything the user touches (Android's accessibility guideline). */
+    const val TOUCH_DP = 48
+    const val PAD_DP = 12
+    const val CORNER_DP = 16
+    const val TEXT_SP = 16f
+    const val SMALL_SP = 14f
+    /** The bubble's text is cut to this width. */
+    const val BUBBLE_MAX_DP = 220
+    /** The task box's text field and the pill's summary. */
+    const val BOX_DP = 280
+    const val STOP_SP = 18f
+    /** No Allow counts this soon after the pill shows: a touch already on its way cannot press it (the Mac's `approveSettle`). */
+    const val CONFIRM_SETTLE_MS = 500L
+    const val COUNTDOWN_TICK_MS = 250L
+    /** Volume Down twice within this is Stop. */
+    const val DOUBLE_PRESS_MS = 1000L
+    /** How long a task from the box waits for the keyboard to go before it starts. */
+    const val KEYBOARD_GONE_MS = 1000L
+    /** The box asks for the keyboard again after this long while it is not up, at most [KEYBOARD_TRIES] times in all. */
+    const val KEYBOARD_RETRY_MS = 500L
+    const val KEYBOARD_TRIES = 4
+    /** While marks are up, password fields are looked for again this often (rule 4). */
+    const val INK_RECHECK_MS = 250L
+    const val INK_DOT_DP = 10
+    const val INK_STROKE_DP = 4
+    /** Show lines (point, circle, arrow, highlight) stay up this long, as on the Mac (`guideInkSeconds`). */
+    const val GUIDE_MARK_MS = 6000L
+    /** `ink.draw` without `ttl_ms`, and the Dry-run marker (the Mac's default `ttl_ms`). */
+    const val INK_TTL_MS = 1200L
 }
