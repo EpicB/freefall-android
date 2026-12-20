@@ -216,13 +216,17 @@ class SeeingTest {
         }
     }
 
+    /**
+     * Sleeps until the `moving_password` fixture is `phase` ms into its cycle. It moves its field from
+     * the clock: a jump up at 0, 600 ms sliding down, then 600 ms at rest (its MOVE_MS).
+     */
+    private fun until(phase: Long) = SystemClock.sleep(((phase - SystemClock.uptimeMillis()) % 1200 + 1200) % 1200)
+
     @Test fun rule4_aBusyMainThreadDoesNotLeaveOldMasks() {
         // The platform keeps a copy of every node it has handed out and renews it from events, on this
         // process's main thread. While that thread is busy the copy is old, and a mask from it is where
         // the field was. Every read starts from an empty copy (readWindows), so it asks the app itself.
         val t = fixture("moving_password")
-        // The fixture moves its field from the clock: 600 ms sliding, then 600 ms at rest (its MOVE_MS).
-        fun until(phase: Long) = SystemClock.sleep(((phase - SystemClock.uptimeMillis()) % 1200 + 1200) % 1200)
         for (sc in listOf(Screen(s, t), Screen(s, null))) {
             grabFrame(sc) // the platform's copy now holds the field
             val release = CountDownLatch(1)
@@ -244,6 +248,55 @@ class SeeingTest {
         }
     }
 
+    @Test fun rule4_aSlowLookDoesNotShowAFieldThatLeftAndCameBack() {
+        // Two reads that agree say where a field was at each of them, not in between. Seen once on the
+        // emulator: the field jumped just after the first read, the app's picture was taken, the answer for
+        // another window was lost and asked for again half a second later, and by the second read the field
+        // was back at rest. The frame then had the field under no mask. The fixture's clock makes the same
+        // happen here: a first read just before the jump, and a second read that cannot come before the
+        // field is at rest again, once because a picture's answer is late and once because the read is slow.
+        fixture("moving_password")
+        val app = windowOf(FIXTURE).id
+        var slowed = 0
+        var appAsked = false
+        var late = -1 // the window asked for after the app's in this grab
+        var asked = 0L // when it was first asked for
+        val latePicture = Screen(s, null, shootWindow = { id, ex, cb ->
+            if (late == -1 && appAsked && id != app) { late = id; asked = SystemClock.uptimeMillis(); slowed++ }
+            if (id == app) appAsked = true
+            if (id != late) {
+                s.takeScreenshotOfWindow(id, ex, cb)
+            } else {
+                // No answer for this window until 650 ms after it was first asked for, however often it is asked for.
+                s.takeScreenshotOfWindow(id, ex, object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(r: AccessibilityService.ScreenshotResult) {
+                        Thread { SystemClock.sleep(maxOf(0, asked + 650 - SystemClock.uptimeMillis())); cb.onSuccess(r) }.start()
+                    }
+                    override fun onFailure(errorCode: Int) = cb.onFailure(errorCode)
+                })
+            }
+        })
+        var reads = 0 // of the app's tree in this grab
+        val slowRead = Screen(s, null, walk = { root, pkg, into ->
+            if (root.windowId == app && ++reads == 2) { slowed++; SystemClock.sleep(650) }
+            readTree(root, pkg, into)
+        })
+        SystemClock.sleep(Tuning.SCREENSHOT_SPACING_MS) // or the first grab waits for the platform's spacing and reads after the jump
+        for ((what, sc) in listOf("a late picture" to latePicture, "a slow read" to slowRead)) {
+            repeat(5) { i ->
+                until(1170)
+                appAsked = false
+                late = -1
+                reads = 0
+                val f = runBlocking { sc.grab() }
+                val seen = f?.let { picture(it).count(PASSWORD_COLOR) }
+                Log.i("FFTEST", "$what, grab $i: ${if (f == null) "no frame" else "a frame with $seen password pixels"}")
+                if (seen != null) assertEquals("password pixels in the frame of grab $i ($what)", 0, seen)
+            }
+        }
+        assertEquals("grabs that were slowed", 10, slowed)
+    }
+
     @Test fun rule4_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw() {
         // A node is where its view is now; the pixels are what the app drew last, a display frame or more
         // behind. So no picture is asked for until Tuning.SETTLE_MS after the trees were read. No frame
@@ -257,8 +310,6 @@ class SeeingTest {
                 walk = { root, pkg, into -> readTree(root, pkg, into).also { read = System.nanoTime() } },
                 shootWindow = { id, ex, cb -> gap = minOf(gap, System.nanoTime() - read); s.takeScreenshotOfWindow(id, ex, cb) },
             )
-            // The spacing between two pictures of one window is a wait of its own: let it run out first.
-            Thread.sleep(Tuning.SCREENSHOT_SPACING_MS + 100)
             grabFrame(sc)
             assertTrue("a picture was asked for ${gap / 1_000_000} ms after a tree was read (scope $target)", gap in Tuning.SETTLE_MS * 1_000_000 until 10_000_000_000)
         }
@@ -350,25 +401,33 @@ class SeeingTest {
 
     @Test fun aScreenThatChangesWhileItIsReadGivesNoFrame() {
         val t = fixture()
-        var first = true
-        // Another app's window opens after the window list was read and before the pictures are checked.
+        var reads = 0
+        var shots = 0
+        var ov: Rect? = null
+        // A window opens over the fixture after the first read of the window list, and is in the list before
+        // the first picture is asked for. It is one of this app's own: another app's takes longer to open
+        // than a look may take (Tuning.LOOK_MAX_MS), and such a look gives no frame whatever it saw.
         val sc = Screen(s, t, walk = { root, pkg, into ->
-            if (first) {
-                first = false
-                Device.start(COVER)
-                waitFor("cover listed", 20_000) { s.readWindows()?.takeIf { ws -> ws.any { it.pkg == COVER } } }
-            }
+            if (reads++ == 0) overlays += Device.addOverlay(s, Rect(100, 1000, 500, 1400), Color.GREEN)
             readTree(root, pkg, into)
+        }, shootWindow = { id, ex, cb ->
+            if (shots++ == 0) ov = waitFor("own overlay listed", 10_000) { s.readWindows()?.firstOrNull { it.pkg == s.packageName && it.type == 4 }?.bounds }
+            s.takeScreenshotOfWindow(id, ex, cb)
         })
-        runBlocking { assertNull("the window list changed during the read", sc.grab()) }
-        assertFalse(first)
+        val f = runBlocking { sc.grab() }
+        Log.i("FFTEST", "list changed during the look: ${if (f == null) "no frame" else "a frame"}, $shots picture(s) asked for")
+        assertNotNull("the window opened during the first read", ov)
+        // The look that saw the list change gives no frame. Only if it also ran out of time is there a second
+        // look, and that one has the window in both of its reads: its frame is black where the window is.
+        if (shots == 1) assertNull("the window list changed during the look", f)
+        else if (f != null) assertTrue("the frame of a second look is black where the new window is", picture(f).allBlack(ov!!))
         assertNotNull("and once it is still, frames come again", grabFrame(sc))
     }
 
     @Test fun aLostScreenshotAnswerIsAskedForAgain() {
         val t = fixture()
         // The platform loses the answer to a window screenshot now and then (README, "Device facts").
-        // Here the first request of each grab is never answered at all.
+        // Here the first request of each grab is never answered at all: that look runs out of time.
         var asked = 0
         val sc = Screen(s, t, shootWindow = { id, ex, cb -> if (asked++ > 0) s.takeScreenshotOfWindow(id, ex, cb) })
         // Three goes: the platform can lose the second answer by itself.
@@ -376,12 +435,12 @@ class SeeingTest {
         assertNotNull("the second request gives the frame", f)
         assertEquals(1, f!!.windows)
         assertTrue(picture(f).count(FIXTURE_COLOR) > 10_000)
-        // Never answered: no frame, and no black one either. Two waits, then it gives up.
+        // Never answered: no frame, and no black one either. Two looks, each to the end of its time, then it gives up.
         val deaf = Screen(s, t, shootWindow = { _, _, _ -> })
         val t0 = System.nanoTime()
         runBlocking { assertNull("no answer: no frame", deaf.grab()) }
         val ms = (System.nanoTime() - t0) / 1_000_000
-        assertTrue("gave up after both waits: $ms ms", ms in Tuning.SCREENSHOT_FIRST_TIMEOUT_MS + Tuning.SCREENSHOT_TIMEOUT_MS..10_000)
+        assertTrue("gave up after two looks: $ms ms", ms in 2 * Tuning.LOOK_MAX_MS..5_000)
     }
 
     @Test fun rule4_anUnreadableTreeGivesNoFrame() {

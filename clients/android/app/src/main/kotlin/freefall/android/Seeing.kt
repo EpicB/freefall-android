@@ -8,6 +8,7 @@ import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Region
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
 import android.view.WindowManager
@@ -273,7 +274,18 @@ class Screen(
     private fun displayRect(): Rect = service.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
 
     override suspend fun grab(): Frame? {
+        // A look that ran out of time is made once more: most often a lost screenshot answer (see shot()).
+        repeat(2) { try { return look() } catch (_: Late) {} }
+        return null
+    }
+
+    /** One look at the screen: a frame, null when none can be made now, [Late] when it ran out of time. */
+    private suspend fun look(): Frame? {
+        // The platform limits each window to one screenshot per ~333 ms (measured). That wait is here and
+        // not between the two reads below, which have to be close together.
+        delay(service.lastScreenshotAt + Tuning.SCREENSHOT_SPACING_MS - SystemClock.uptimeMillis())
         if (!service.screenUsable()) return null // rule 11
+        val start = SystemClock.uptimeMillis()
         val display = displayRect()
         val before = service.readWindows() ?: return null
         val scope = visibleScope(before, display, own, target?.pkg, service.ownRects)
@@ -288,17 +300,16 @@ class Screen(
         // ponytail: an app that takes longer than this to draw its next screen can show the old one. If
         // that ever shows, keep each mask for a second after its field was last seen.
         delay(Tuning.SETTLE_MS)
-        val out = Bitmap.createBitmap(display.width(), display.height(), Bitmap.Config.ARGB_8888)
-        out.eraseColor(Color.BLACK)
-        val canvas = Canvas(out)
-        val black = Paint().apply { color = Color.BLACK }
-        val placed = mutableListOf<Win>()
+        // What goes into the frame, lowest window first. Every picture is asked for before anything large
+        // is allocated (the frame's bitmap, a picture's copy): see shot() for why.
+        val pieces = mutableListOf<Piece>()
+        var out: Bitmap? = null
         try {
             // ponytail: one picture after the other, 15 to 100 ms each. Ask for them together if frames must come faster.
             scope.draws.forEachIndexed { i, (w, clip) ->
                 if (secrets && w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
                     // No picture of it at all (a key's pop-up can be anywhere in its window); black where it takes touches.
-                    canvas.drawPath(Region(clip).apply { op(w.touchable, Region.Op.INTERSECT) }.boundaryPath, black)
+                    pieces += Piece(i, Region(clip).apply { op(w.touchable, Region.Op.INTERSECT) }, null)
                     return@forEachIndexed
                 }
                 val (onScreen, inWindow) = seen[i]
@@ -306,18 +317,9 @@ class Screen(
                 val at = Rect(onScreen).apply { offset(-inWindow.left, -inWindow.top) }
                 val area = Region(clip).apply { op(at, Region.Op.INTERSECT) }
                 if (area.isEmpty) return@forEachIndexed
-                val shot = shot("window ${w.id}") { ex, cb -> shootWindow(w.id, ex, cb) }
-                val corner = shot?.let { place(onScreen, inWindow, it.width, it.height) }
-                if (shot == null || corner == null) {
-                    Log.w(TAG, "window ${w.id} (${w.pkg}) left black: " + if (shot == null) "no picture" else
-                        "its ${shot.width}x${shot.height} picture cannot be placed (shown as ${onScreen.width()}x${onScreen.height()}, is ${inWindow.width()}x${inWindow.height()})")
-                    shot?.recycle()
-                    // Black, so that nothing under this window shows where it is.
-                    canvas.drawPath(area.boundaryPath, black)
-                    return@forEachIndexed
-                }
-                drawClipped(canvas, shot, corner.x, corner.y, area)
-                placed += w
+                val shot = shot("window ${w.id}", start + Tuning.LOOK_MAX_MS) { ex, cb -> shootWindow(w.id, ex, cb) }
+                if (shot == null) Log.w(TAG, "window ${w.id} (${w.pkg}) left black: no picture")
+                pieces += Piece(i, area, shot)
             }
             // Nothing may have changed while the pictures were taken: not the window list, not where a window
             // is, not a password field (moved, come or gone). The wait above keeps a picture from showing a
@@ -325,14 +327,49 @@ class Screen(
             val after = service.readWindows() ?: return null
             if (shape(after) != shape(before)) return null
             if (layout(wins.map { w -> after.first { it.id == w.id } }) != seen) return null
+            // Two reads that agree say where a field was at each of them, not in between. Seen on the emulator:
+            // a field jumped away after the first read, a lost answer made the look 600 ms long, and by the
+            // second read the field was back, in a picture that had it far from its mask. So a look has a limit.
+            // ponytail: a field that is away for less than the limit can still show. If that matters, also
+            // give no frame when a window sent a change event between the two reads.
+            if (SystemClock.uptimeMillis() - start > Tuning.LOOK_MAX_MS) throw Late()
+            if (!service.screenUsable()) return null // rule 11: the phone can lock while the pictures are taken
+            out = Bitmap.createBitmap(display.width(), display.height(), Bitmap.Config.ARGB_8888)
+            out.eraseColor(Color.BLACK)
+            val canvas = Canvas(out)
+            val black = Paint().apply { color = Color.BLACK }
+            val placed = mutableListOf<Win>()
+            for (p in pieces) {
+                val w = wins[p.i]
+                val (onScreen, inWindow) = seen[p.i]
+                val shot = p.shot?.let { copy(it) ?: throw Late() }
+                val corner = shot?.let { place(onScreen, inWindow, it.width, it.height) }
+                if (shot == null || corner == null) {
+                    if (shot != null) Log.w(TAG, "window ${w.id} (${w.pkg}) left black: its ${shot.width}x${shot.height} picture cannot be placed " +
+                        "(shown as ${onScreen.width()}x${onScreen.height()}, is ${inWindow.width()}x${inWindow.height()})")
+                    shot?.recycle()
+                    // Black, so that nothing under this window shows where it is.
+                    canvas.drawPath(p.area.boundaryPath, black)
+                    continue
+                }
+                drawClipped(canvas, shot, corner.x, corner.y, p.area)
+                placed += w
+            }
             seen.forEach { rects -> rects.drop(2).forEach { canvas.drawRect(it, black) } }
             drawn = placed.map { it.id }
             return encode(out, display, if (target == null) null else placed.size)
-        } catch (_: Late) {
-            return null
         } finally {
-            out.recycle()
+            pieces.forEach { it.shot?.hardwareBuffer?.close() }
+            out?.recycle()
         }
+    }
+
+    /** One window's part of a frame (`i` counts the scope's windows): its picture, or null where `area` stays black. */
+    private class Piece(val i: Int, val area: Region, val shot: AccessibilityService.ScreenshotResult?)
+
+    /** A software copy of a picture (a software canvas cannot draw a hardware one), its buffer closed; null when it cannot be made. */
+    private fun copy(r: AccessibilityService.ScreenshotResult): Bitmap? = r.hardwareBuffer.use { hb ->
+        Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.let { hw -> hw.copy(Bitmap.Config.ARGB_8888, false).also { hw.recycle() } }
     }
 
     /**
@@ -385,68 +422,49 @@ class Screen(
         return Frame(jpeg, w, h, listOf(0.0, 0.0, display.width().toDouble(), display.height().toDouble()), windows)
     }
 
-    /** What the platform answered: a picture or a refusal code; neither when the picture could not be copied. */
-    private class Shot(val picture: Bitmap?, val refusal: Int?)
+    /** What the platform answered: a picture or a refusal code. */
+    private class Shot(val picture: AccessibilityService.ScreenshotResult?, val refusal: Int?)
 
     /**
-     * One window's picture, taken after this call began: a software copy, the hardware buffer closed.
+     * One window's picture, taken after this call began: a hardware buffer, which the caller closes.
      * Null when refused (secure, or another reason: that window stays black); [Late] when no answer
-     * came or it is still "too soon" on the second try (no frame).
+     * came by `until` (uptime ms) or the platform says "too soon".
      *
-     * Two tries. The platform loses the answer to a window screenshot now and then and says so only
-     * 5 s later (README, "Device facts"): the first try waits [Tuning.SCREENSHOT_FIRST_TIMEOUT_MS],
-     * then the request is made again. The platform also limits each window to one screenshot per
-     * ~333 ms (measured): calls for one `key` are spaced.
-     * ponytail: a lost answer costs that first wait. Nothing in this process holds the platform's
-     * listener while an answer is on its way, so a garbage collection in between is the likely cause.
-     * If frames come too slowly on a real phone, allocate less per grab: keep the frame's bitmap, and
-     * ask for all pictures before copying one.
+     * The platform loses the answer to a window screenshot when this process collects garbage while
+     * the answer is on its way: nothing holds the platform's listener (README, "Device facts"), and
+     * it says so only 5 s later. A large allocation starts a collection, so [look] makes none between
+     * its first request and its last answer (README, "Device facts", has the numbers).
+     * ponytail: a collection started by something else still loses an answer now and then, and that
+     * costs the rest of the look's time and a second look.
      */
-    private suspend fun shot(key: String, call: (Executor, AccessibilityService.TakeScreenshotCallback) -> Unit): Bitmap? {
-        for (timeout in longArrayOf(Tuning.SCREENSHOT_FIRST_TIMEOUT_MS, Tuning.SCREENSHOT_TIMEOUT_MS)) {
-            service.paceScreenshot(key)
-            service.screenshots.incrementAndGet()
-            val got = withTimeoutOrNull(timeout) {
-                suspendCancellableCoroutine<Shot> { c ->
-                    call(callbacks, object : AccessibilityService.TakeScreenshotCallback {
-                        override fun onSuccess(r: AccessibilityService.ScreenshotResult) {
-                            val hb = r.hardwareBuffer
-                            val copy = try {
-                                Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.let { hw -> hw.copy(Bitmap.Config.ARGB_8888, false).also { hw.recycle() } }
-                            } finally {
-                                hb.close()
-                            }
-                            // An answer that comes after the wait ended is dropped, and its picture freed.
-                            c.resume(Shot(copy, null)) { _, late, _ -> late.picture?.recycle() }
-                        }
+    private suspend fun shot(key: String, until: Long, call: (Executor, AccessibilityService.TakeScreenshotCallback) -> Unit): AccessibilityService.ScreenshotResult? {
+        val left = until - SystemClock.uptimeMillis()
+        if (left <= 0) throw Late()
+        service.lastScreenshotAt = SystemClock.uptimeMillis()
+        service.screenshots.incrementAndGet()
+        val got = withTimeoutOrNull(left) {
+            suspendCancellableCoroutine<Shot> { c ->
+                call(callbacks, object : AccessibilityService.TakeScreenshotCallback {
+                    // An answer that comes after the wait ended is dropped, and its picture freed.
+                    override fun onSuccess(r: AccessibilityService.ScreenshotResult) =
+                        c.resume(Shot(r, null)) { _, late, _ -> late.picture?.hardwareBuffer?.close() }
 
-                        override fun onFailure(errorCode: Int) = c.resume(Shot(null, errorCode))
-                    })
-                }
-            } ?: continue
-            got.picture?.let { return it }
-            val code = got.refusal ?: throw Late()
-            lastRefusal = code
-            if (code != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                Log.w(TAG, "screenshot of $key refused: code $code")
-                return null
+                    override fun onFailure(errorCode: Int) = c.resume(Shot(null, errorCode))
+                })
             }
-        }
-        throw Late()
+        } ?: throw Late()
+        got.picture?.let { return it }
+        lastRefusal = got.refusal
+        if (got.refusal == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) throw Late()
+        Log.w(TAG, "screenshot of $key refused: code ${got.refusal}")
+        return null
     }
 
-    /** No answer in time, or still "too soon": no frame at all (not a black window). */
+    /** The look ran out of time (no answer, "too soon", too long between its reads): no frame from it, not a black window. */
     private class Late : Exception()
 
     private companion object {
         const val TAG = "Freefall"
         val callbacks = Executors.newSingleThreadExecutor { Thread(it, "freefall-screenshots") }
     }
-}
-
-/** Waits until this service's last screenshot of `key` (a window) is [Tuning.SCREENSHOT_SPACING_MS] old. */
-private suspend fun FreefallService.paceScreenshot(key: String) {
-    val wait = (lastScreenshotAt[key] ?: 0L) + Tuning.SCREENSHOT_SPACING_MS - System.nanoTime() / 1_000_000
-    if (wait > 0) delay(wait)
-    lastScreenshotAt[key] = System.nanoTime() / 1_000_000
 }

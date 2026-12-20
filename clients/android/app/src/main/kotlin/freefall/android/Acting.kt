@@ -189,7 +189,8 @@ class Hands(private val service: FreefallService, private val target: Target?) :
             else -> AccessibilityNodeInfo::isClickable
         }
         val path = service.pathAt(t, x.toInt(), y.toInt()) ?: throw DeviceError("off_target_element: nothing of the app there")
-        val n = path.lastOrNull(takes) ?: throw DeviceError("off_target_element: nothing there takes that action")
+        // As for `press #N`: only a node the target app itself reports counts (a widget host shows another app's nodes).
+        val n = path.lastOrNull { takes(it) && it.packageName?.toString() == t.pkg } ?: throw DeviceError("off_target_element: nothing there takes that action")
         if (!n.isEnabled) throw DeviceError("element_disabled")
         when (g) {
             is Gesture.Tap -> click(n, AccessibilityNodeInfo.ACTION_CLICK)
@@ -302,11 +303,19 @@ class Hands(private val service: FreefallService, private val target: Target?) :
         val pm = service.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         // This app's own activities are never started: its label counts as not found.
-        val hit = pm.queryIntentActivities(launcher, 0).firstOrNull {
-            it.activityInfo.packageName != own && it.loadLabel(pm).toString().trim().equals(name.trim(), ignoreCase = true)
-        } ?: throw DeviceError("open_not_found")
+        val hit = (if (target != null) {
+            // This app: the target is known by its package, so the name only has to be the session's target
+            // name (`:core` checks the same), whatever its launcher entry is called.
+            if (!name.trim().equals(target.label.trim(), ignoreCase = true)) throw DeviceError("off_target_app: this task is limited to one app")
+            pm.queryIntentActivities(Intent(launcher).setPackage(target.pkg), 0).firstOrNull { it.activityInfo.packageName != own }
+        } else {
+            // ponytail: the first launcher entry with that label wins. Ask the user when two apps share a name.
+            pm.queryIntentActivities(launcher, 0).firstOrNull {
+                it.activityInfo.packageName != own && it.loadLabel(pm).toString().trim().equals(name.trim(), ignoreCase = true)
+            }
+        }) ?: throw DeviceError("open_not_found")
         val pkg = hit.activityInfo.packageName
-        if (target != null && pkg != target.pkg) throw DeviceError("off_target_app: this task is limited to one app")
+        // The launcher's own intent (no package set): a task the launcher started comes to the front as it is.
         service.startActivity(
             Intent(launcher).setClassName(pkg, hit.activityInfo.name)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED),
@@ -375,6 +384,8 @@ private class Walk(val root: AccessibilityNodeInfo) {
 /**
  * The deepest visible node of the target's top window at (x, y), with its ancestors: root first. The
  * child drawn last is on top, so children are searched last first. Null when no window of the target is there.
+ * ponytail: the order of the children stands in for the drawing order. Sort by
+ * AccessibilityNodeInfo.getDrawingOrder if a click lands on a view that another one covers.
  */
 private fun FreefallService.pathAt(t: Target, x: Int, y: Int): List<AccessibilityNodeInfo>? {
     val w = readWindows()?.firstOrNull { it.pkg == t.pkg && it.bounds.contains(x, y) } ?: return null

@@ -85,7 +85,8 @@ Notes for later phases:
   - `place(...)` says where a window's picture goes in a frame, or that it cannot be placed.
   - `Screen(service, target)` implements `Capture` and `Accessibility`; `target` null is Whole
     phone scope. Its other two parameters, `walk` and `shootWindow`, exist for tests (a tree that
-    cannot be read, a screenshot that is never answered). A trailing lambda is `shootWindow`.
+    cannot be read or is read slowly, a screenshot answered late or never). A trailing lambda is
+    `shootWindow`.
 - `Tuning.kt`: every size and timing.
 - `:fixture` has a `cover` build type (`freefall.fixture.cover`, label "Cover"): the same activity
   as a floating 480x700 window, another package and uid, for covering the fixture. The connected
@@ -100,18 +101,29 @@ Notes for later phases:
 
 ### How a frame is made
 
-`Screen.grab()` does the same in both scopes:
+`Screen.grab()` takes one look at the screen, and a second one if the first ran out of time. A
+look does the same in both scopes:
 
-1. It reads the window list and works out the visible scope. An empty scope gives no frame.
-2. It reads the tree of every window it will draw, to learn where the window is and where its
+1. It waits until 350 ms (`Tuning.SCREENSHOT_SPACING_MS`) have passed since a screenshot was last
+   asked for: the platform refuses a window's screenshot sooner than about 333 ms after its last.
+2. It reads the window list and works out the visible scope. An empty scope gives no frame.
+3. It reads the tree of every window it will draw, to learn where the window is and where its
    password fields are.
-3. It waits `Tuning.SETTLE_MS` (100 ms), so that each app has drawn what its tree already reports.
-4. It asks each window for a picture of itself (`takeScreenshotOfWindow`), lowest window first,
-   and draws it onto a black bitmap, cut to the scope. A window whose picture is refused or cannot
-   be placed is painted black.
-5. It reads the window list and the trees again. If a window or a password field has moved, come
+4. It waits `Tuning.SETTLE_MS` (100 ms), so that each app has drawn what its tree already reports.
+5. It asks each window for a picture of itself (`takeScreenshotOfWindow`), lowest window first,
+   each once. A window whose picture is refused stays black.
+6. It reads the window list and the trees again. If a window or a password field has moved, come
    or gone, there is no frame.
-6. It paints every password field black, scales the bitmap and encodes it.
+7. If more than `Tuning.LOOK_MAX_MS` (400 ms) have passed since step 2, the look ran out of time
+   and gives no frame. Two reads that agree say where a password field was at each of them, not
+   in between: a field that left its place and came back between two reads far apart was in a
+   picture under no mask (that happened; see "Device facts").
+8. It draws the pictures onto a black bitmap, each cut to the scope (one that cannot be placed is
+   painted black), paints every password field black, scales the bitmap and encodes it.
+
+A look also runs out of time when a picture's answer has not come by the limit, or comes as "too
+soon". Nothing large is allocated between the first request for a picture and the last answer:
+a garbage collection in that time can lose an answer (see "Device facts").
 
 No picture of the whole display is ever taken. The window list and the positions of nodes can be
 half a second old while a window opens, closes or moves, and a picture of the display is not: in
@@ -139,22 +151,25 @@ A frame leaves out, on purpose:
 - `service.runCaptures { session.captureOnce() }` from one coroutine while a task runs; cancel it
   when the task ends. It calls at once, after events (debounced), and at least once a second, never
   two starts closer than 400 ms. A second concurrent caller gets `IllegalStateException`, and an
-  exception from the capture ends the loop. Nothing else takes screenshots.
+  exception from the capture ends the loop. Nothing else takes screenshots. Since phase 5
+  `service.task()` is its one caller (see "Service API"): later phases call `task()`, not this.
 - `Screen.grab()` null means "no frame this time" and is normal now and then: the loop calls
   again. The causes: the scope is empty (in This app scope no window of the target is on screen,
   the case to tell the user to open the app); the window list, or the tree of a window to draw,
-  could not be read; something moved, came or went while the frame was made; a screenshot was not
-  answered twice, or was "too soon" twice. In a device test take frames with
+  could not be read; something moved, came or went while the frame was made; both looks ran out
+  of time (a screenshot not answered or "too soon", a slow read). In a device test take frames with
   `Device.grabFrame(screen)`, which tries until one comes.
 - A window left black adds no elements to the table: `tree()` walks only the windows that the last
   frame drew. In This app scope the frame's `windows` counts the drawn ones.
 - `grab()` must keep returning pixels newer than the moment it was called. `:core` stamps
   `captured` before it calls, and the brain uses the stamp to tell whether a frame shows the
   result of an input.
-- What a frame costs is under "Device facts". The wait in step 3 is a safety measure: do not
-  shorten or skip it to make frames come faster. Screenshots of one window are spaced 350 ms
-  apart, so a test that times a grab first lets that run out
-  (`Thread.sleep(Tuning.SCREENSHOT_SPACING_MS + 100)`).
+- What a frame costs is under "Device facts". The settling wait (step 4) and the limit on a look
+  (step 7) are safety measures: do not shorten or skip the wait to make frames come faster, do
+  not raise the limit without reading its comment in `Tuning.kt`, and put no wait and no slow
+  work between the two reads. A grab begins by waiting until 350 ms have passed since a
+  screenshot was last asked for, so a test that times a grab, or aims one at a moment of the
+  fixture's movement, first lets that run out (`SystemClock.sleep(Tuning.SCREENSHOT_SPACING_MS)`).
 - Threads. An accessibility read blocks its thread until the app that owns the window answers,
   for up to 5 s if that app hangs. Run the session, and with it `grab()` and `tree()`, off the
   main thread and one call at a time (`Dispatchers.Default.limitedParallelism(1)` gives both), and
@@ -237,17 +252,22 @@ and every action gives `bad_command`.
   scope. If the system cancels a stroke (a real touch), the command fails with `UserInterrupted`,
   and `:core` sends the nack. No touch is ever injected to cancel one.
 - **Background** touches nothing. A click or scroll goes to the deepest node of the target's top
-  window under the point, or its nearest ancestor that takes the action. That node must be visible
-  and enabled (`off_target_element`, `element_disabled`). A scroll is one page in the direction.
+  window under the point, or its nearest ancestor that takes the action. Only a node that the
+  target app itself reports counts: a widget host shows other apps' nodes inside its own window.
+  That node must be visible and enabled (`off_target_element`, `element_disabled`). A scroll is
+  one page in the direction.
 - **Keys and text** go to the editor that has the input connection (polled on the main thread for
   up to 1.2 s), but never to an editor of this app, and in This app scope only to the target's
   (`off_target_window`). The fallback with no connection is SET_TEXT on the focused editable node,
   under the same rule. Return runs the editor action, or else sends Enter. Back is refused when the
   focused window is this app's or, in This app scope, is not the target's. Home is refused while a
   target is bound (`off_target_app`). Password text is never read.
-- **open** compares the label exactly, ignoring case, with the launcher activities, but not with
-  this app's own (`open_not_found`). In This app scope it is refused for an app that is not the
-  target, and for any link. Links must be http or https. The wait ends when a window of the app
+- **open** in Whole phone scope compares the name exactly, ignoring case, with the labels of the
+  launcher activities, but not with this app's own (`open_not_found`); the first match wins. In
+  This app scope the name must be the session's target name (`off_target_app` otherwise, and for
+  any link), and the app is then found by its package, whatever its launcher entry is called.
+  Links must be http or https. The activity is started with the launcher's own intent, so an app
+  that is already running comes to the front as it is. The wait ends when a window of the app
   shows up, and the answer is `workspace`.
 - Element lines: the handle must refresh, and the node must be the target's. Press clicks it or its
   nearest clickable ancestor (`ax-press`), Focus gives `ax-focus`, Insert sets the text of an
@@ -258,31 +278,72 @@ and every action gives `bad_command`.
 - `service.hooks`, `service.consentStore` and `service.brainConfig` (JSON overrides for
   `android_brain.start`). The defaults say no to consent and to every confirmation.
 - `suspend fun task(text, mode = DryRun, thisApp = false, driveConsent = false)`. The scope is
-  Whole phone unless `thisApp`, which binds `frontTarget()` (otherwise `IllegalStateException`).
-  The session is reused unless the mode, target, consent or brain changed. `start()` asks for
-  consent; the first frame is sent, then the text. Frames run until the brain has been idle for
-  1.5 s, or until nothing happens within 10 s. It returns once the text is sent; follow progress
+  Whole phone unless `thisApp`, which binds `frontTarget()`. The open session is used again unless
+  the mode, target, Drive consent or brain changed, or it has ended; otherwise the old session is
+  closed and a new one made, and `start()` asks for consent. A first frame is sent (the wait for
+  it is at most 3 s), then the text. The call returns once the text is sent; follow progress
   through `hooks`.
-- `stop()` stops the task. `shutdown()` closes the session and the brain. A closed session is
-  forgotten.
-- The brain starts on first use (`Python.start` once per process, a new 64-hex token for each
-  start) and restarts when `brainConfig` changes.
+- What `task()` throws: `SessionRefused` (consent was no, or the brain did not prove the token);
+  `IllegalStateException` (This app with no app in front; the service is off; the session closed
+  meanwhile); a `PyException` when the brain does not start. A call that is cancelled, also while
+  the consent question is open, leaves no session open.
+- What it does not throw: a text that the brain refuses comes back through `hooks.error`. A text
+  given while a task runs is refused ("busy, stop the active task first") and changes nothing:
+  the running task and its frames go on. A missing key and an empty text come back the same way.
+- Frames. Each text starts one capture loop, and the loop of the text before it is ended first.
+  The loop runs while the brain is busy (label `Thinking` or `Working`, or a task `active` or
+  `queued`). It ends 1.5 s after the brain turns idle (`Listening`, `Paused`, or an error with no
+  task started), 10 s after a text that the brain never reacts to, or when the session ends.
+  Nothing is captured between tasks.
+- `stop()` is the user's Stop: no later command acts until the next text. No frame is sent while
+  stopped, so after a Stop the first frame of the next task goes out up to about 1 s after its
+  text, and the brain waits for it. To stop during set-up (the consent question, the first frame),
+  cancel the coroutine that called `task()`, then call `stop()`.
+- `shutdown()` closes the session and stops the brain, for the whole process.
+- The brain belongs to the process, not to a service instance: one Python and one `android_brain`
+  per process (`Python.start` once, a new 64-hex token for each start of the brain). It starts at
+  the first task, starts anew at the next task after `brainConfig` changed, and goes on serving
+  after the system has made a new service instance. Stopping the old brain closes its session.
+- A session belongs to its service instance. When the service is switched off (`onDestroy`), its
+  frames and commands end at once and its socket is closed; `task()` on that instance then throws.
+  Take the instance from `FreefallService.connected` every time.
+- Hooks are read from `service.hooks` at the moment of each call. `closed(reason)` comes for every
+  end of a session, on the hooks set at that moment: when consent was no ("no consent"), when a
+  new session replaces the old one ("closed by the client"), when the brain went first ("the brain
+  closed the session"), and after `onDestroy`. So `closed` does not mean that the task box should
+  close.
+- Never call `task()` or `stop()` from inside a hook: `consent` runs inside `task()`, which holds
+  the service's lock. A hook that waits for the user (`consent`, `confirm`) must give up when its
+  coroutine is cancelled, and the UI must cancel its own scope and every pending `task()` call
+  when the service is destroyed: the close of the socket waits for a `task()` call that still
+  holds the lock.
+- The brain answers some texts itself, without a model ("scroll down", "back"). It sends a label
+  only when the label changes: within one task `Thinking` once, `Working` once, then nothing
+  until `Listening`. A task that failed sends an `error` first and is then reported `done` like
+  any other, so `done` alone does not mean success.
 - Phase 6: call `task` and `stop` off the main thread; set `ownRects` before the widget shows. The
   hooks are called off the main thread, so post UI work to the main thread.
 - Phase 7: write `brainConfig` from settings and give a real `consentStore`.
 
 ### Where phase 5 differs from PLAN.md
 
-- The session key also holds the brain port, so a restarted brain gives a new session.
+- The session key also holds the brain's token, so a restarted brain gives a new session.
+- The brain is kept by the process, not by `FreefallService`: Chaquopy has one Python per process,
+  and the system makes a new service instance whenever the service is switched on.
+- `open` in This app scope finds the app by its package, not by a launcher label.
 - `open` checks This app scope in `:app` as well as in `:core`.
 - Return by Enter key and Delete answer `pid-events`; Back answers `pid-events`.
 - `SWIPE_PER_PX` is 1.0: 400 px asked scrolled 429 px.
+- A look at the screen has a time limit (`Tuning.LOOK_MAX_MS`, 400 ms), and one that took longer
+  gives no frame. Stricter than the plan, for rule 4: see "How a frame is made". A phone whose
+  looks often take longer sends few frames or none.
 - The real-touch test is gated (`-Pandroid.testInstrumentationRunnerArguments.realtouch=true`) and
   did not pass here: see Device facts.
 
 ### Breaks (phase 5)
 
-Each guard was broken in turn, the tests listed were run, then it was restored. Every break failed.
+Each guard was broken in turn, the tests listed were run, then it was restored. Every break made
+a listed test fail.
 
 | Break | Failing tests |
 |---|---|
@@ -297,6 +358,43 @@ Each guard was broken in turn, the tests listed were run, then it was restored. 
 | rule 11 in the executor / grab / tree | rule11_screenOffGivesNoFrameAndNoAction (each) |
 | open: never own, open: target only | openBringsTheAppToTheFront (each) |
 | link scheme | openLinksAreHttpOnly |
+| rule 11: the screen-off half of `screenUsable()` | rule11_screenOffGivesNoFrameAndNoAction |
+| rule 11: the keyguard half of `screenUsable()` | rule11_lockedGivesNoFrameAndNoAction |
+| open in This app scope: found by label, not by package | openBringsTheAppToTheFront |
+| a cancelled `task()` does not close its session | cancellingATaskWhileConsentIsAskedClosesTheSession |
+| `onDestroy` does not close the socket | taskAfterTheServiceWasOffAndOn |
+| the brain kept by the service instance, not the process | taskAfterTheServiceWasOffAndOn |
+| the capture loop of the text before is not ended | aRefusedTextDoesNotKeepFramesComing |
+| a replaced session is not closed | aNewSessionWhileATaskRunsGetsFrames |
+| a refused text is waited for like an accepted one | aRefusedTextDoesNotKeepFramesComing |
+| a look with no time limit (`LOOK_MAX_MS` at 5 s) | rule4_aSlowLookDoesNotShowAFieldThatLeftAndCameBack (7,671 password pixels in a frame, by a late picture) |
+| the limit only on the wait for a picture, not on the whole look | rule4_aSlowLookDoesNotShowAFieldThatLeftAndCameBack (the same, by a slow read) |
+| a look that ran out of time is not made again | aLostScreenshotAnswerIsAskedForAgain |
+| no settling wait | rule4_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw |
+| a window list that changed between the two reads still gives a frame | aScreenThatChangesWhileItIsReadGivesNoFrame |
+| a password field that moved between the two reads still gives a frame | rule4_aMovingPasswordFieldNeverShows (7,683 password pixels in a frame) |
+| password fields not painted black | rule4_passwordFieldsAreMaskedAndNotListed |
+
+The last sixteen rows are from the review of phase 5. Its last seven are in `Seeing.kt`, whose
+timing the review changed: four new breaks, then three of phase 4's repeated on the new code. The
+review also repeated three of the rows above its own (touch point check, no own editor, home with
+a target) with the same result. It did not repeat "link scheme": with that check broken a test
+could open a link on the emulator.
+
+`aScreenThatChangesWhileItIsReadGivesNoFrame` was changed with the code. It used to open another
+app's window during the first read, which takes longer than a look may take now; it opens one of
+this app's own, and says what a second look may show.
+
+No test covers these:
+
+- **Frames on the lock screen.** On this emulator `grab()` gives null on the lock screen in both
+  scopes even with the keyguard half of `screenUsable()` taken out (the cause was not looked for).
+  So the two frame assertions of `rule11_lockedGivesNoFrameAndNoAction` cannot fail there; its
+  action assertions did (the tap was performed).
+- **The second rule 11 check in `grab()`**, for a phone that locks while the pictures are taken.
+- **The package of a Background `click X Y` node.** The fixture shows no other app's nodes in its
+  window.
+- **A real touch that cancels a gesture** (`onCancelled`, then the nack): see "Device facts".
 
 ## Test emulator
 
@@ -452,14 +550,20 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
 - Rate limit (333 ms in the platform, *source*), per display and per window, not per service. Two
   display screenshots failed with `ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT` (3) at 0, 200 and
   300 ms apart and succeeded at 340 and 400 ms. One window asked twice at the same moment fails
-  the second time; two different windows at the same moment both succeed. `Screen` spaces the
-  screenshots of one window by 350 ms.
+  the second time; two different windows at the same moment both succeed. `Screen` begins a look
+  only when 350 ms have passed since it last asked for any screenshot.
 - The answer is sometimes lost. Logcat then shows `E ScreenCapture: ScreenCaptureListenerWrapper
   consumer not alive.`, and the callback gets nothing until the platform's own 5 s timeout
-  reports an internal error (1). In one run it happened in 3 of 12 grabs. Likely cause (*source*
-  for the Java side, the native side *not checked*): nothing in this process holds the platform's
-  listener while the answer is on its way, so a garbage collection in between drops it. `Screen`
-  waits 500 ms, then asks again; the second request was answered every time.
+  reports an internal error (1). Cause (*source*, `AccessibilityInteractionClient
+  .takeScreenshotOfWindow` and `ScreenCapture.ScreenCaptureListener`; the native side *not
+  checked*): the platform keeps the listener for the answer in a local variable only, so a
+  garbage collection in this process while the answer is on its way drops it. `grab()` used to
+  allocate a frame-sized bitmap between two requests, and a test that needs quick frames
+  (`rule4_aBusyMainThreadDoesNotLeaveOldMasks`) lost 2 to 5 answers in a run. Since the review of
+  phase 5 it asks for every picture before it allocates anything large. Answers are still lost,
+  none to four in a run of the whole suite, most of them in tests that decode every frame between
+  two grabs. A lost answer costs the rest of its look and a second look; it never gives a frame
+  with a window missing.
 - The picture is made by the UI thread of the app that owns the window (*source*) and reaches this
   app on a background thread: frames still came while this app's main thread was blocked.
 
@@ -472,10 +576,18 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   fetched fresh (*source*), and children are fetched with `FLAG_PREFETCH_UNINTERRUPTIBLE`; without
   that flag a batch of descendants arrives later and can be stale by then.
 - A node's bounds follow its view at once (`translationY` moves them). The pixels are what the app
-  drew last, a display frame or more behind. That is what the wait in step 3 of "How a frame is
+  drew last, a display frame or more behind. That is what the wait in step 4 of "How a frame is
   made" is for. With the wait removed, the two movement tests showed no password pixel in three
   runs on this emulator, so the wait is tested directly, not by its effect
   (`rule4_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`).
+- Two reads that agree do not show that nothing moved between them. In one run of the suite, a
+  frame of `rule4_aMovingPasswordFieldNeverShows` had 7,687 password pixels: the field jumped
+  right after the first read, the app's picture was taken, the answer for the next window was
+  lost and asked for again 500 ms later, and at the second read, 600 ms after the first, the
+  field was back at rest. So a look has a time limit (step 7 of "How a frame is made") and no
+  longer waits for a lost answer. `rule4_aSlowLookDoesNotShowAFieldThatLeftAndCameBack` makes the
+  same happen on purpose, by a late picture and by a slow read; without the limit it shows 7,671
+  password pixels.
 - A field that shows its password (`transformationMethod = null`) has `isPassword` false and
   keeps its password input type. Both are checked.
 - A read of one of this app's own windows from a thread that is not the main thread is passed to
@@ -485,9 +597,11 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
 
 **What a frame costs**
 
-- 130-139 ms on the fixture and 156-160 ms on Settings, in either scope: 100 ms of waiting, one
-  picture per window (16-23 ms for a full-screen window, 2-3 ms for the status bar) and two tree
-  reads. 406-664 ms in the three grabs that lost a screenshot answer.
+- 131-140 ms on the fixture and 150-172 ms on Settings (one grab of twelve there took 271 ms), in
+  either scope, once the spacing wait before the look is over: 100 ms of settling, one picture
+  per window (16-23 ms for a full-screen window, 2-3 ms for the status bar) and two tree reads.
+  A grab that loses a screenshot answer waits out its look (400 ms) and takes a second one:
+  about 600 ms (*not measured*, the sum of its parts).
 - JPEG at 576x1280, quality 70: fixture 11.3 KB (This app) and 11.8 KB (Whole phone); Settings
   49.2 KB and 49.3 KB.
 
@@ -508,6 +622,12 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   pixels without moving the node.
 - An app that takes longer than the wait (100 ms) to draw its next screen can show, for one frame,
   a field that its tree no longer has.
+- A password field that leaves its place and is back within one look (110 to 250 ms as a rule, at
+  most 400 ms) is found at rest by both reads and can be in the frame under no mask. Seen only
+  with looks made slow, before the limit existed. Closing it would take one more condition: no
+  frame when a window sent a change event between the two reads.
+- A phone on which a look often takes longer than `Tuning.LOOK_MAX_MS` (400 ms) sends few frames
+  or none. No real phone was measured.
 - One window whose tree cannot be read stops every frame, in Whole phone scope too.
 - Frames stop while a window or a password field moves, and a window shown at another size than
   its own (an animation, magnification) is black.
@@ -528,13 +648,27 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   right.
 - **Starting an activity from the service in the background.** It works: `open "fixture"` from the
   home screen brought it to the front.
-- **Back with the keyboard up.** It only hides the keyboard; the screen stays.
+- **Back with the keyboard up.** It only hides the keyboard; the screen stays. That holds once the
+  keyboard's window is shown: the keyboard takes Back at the end of
+  `InputMethodService.showWindow()` (*source*), and a Back pressed before that goes to the app
+  and leaves the screen (seen once in a run of the suite). `mInputShown=true` in
+  `dumpsys input_method` is there from the moment showing was asked for, so a test waits for the
+  keyboard's window in the window list as well.
+- **Home.** `input keyevent KEYCODE_HOME` returns before the home screen is in front; a test that
+  goes home waits for the window list to show it.
+- **The service switched off and on.** The system makes a new `FreefallService` in the same
+  process. Python and the brain stay (Chaquopy cannot start Python twice), and the next task
+  gets a new session.
+- **The lock screen.** The AVD's lock screen is disabled. `rule11_lockedGivesNoFrameAndNoAction`
+  switches it on, locks the phone, and switches it off again in a `finally`. What it found about
+  frames there is under "Breaks (phase 5)".
 - **Scroll swipe.** A 400 px scroll (screen pixels) moved the list 429 px.
-- `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks` (phase 4) sometimes fails after
+- `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks` (phase 4) sometimes failed after
   `ActingTest` in the same run ("frames come while the main thread is busy (scope null)"). It
-  needs a Whole phone frame to finish in the field's 550 ms rest, and the emulator was short of
-  memory (about 1 GB in swap). It passes alone, and in most runs of the full suite. It was left as it
-  is.
+  needs a Whole phone frame to finish in the field's 550 ms rest. The cause was not memory, as
+  this note first said: screenshot answers were lost (see "Window pictures" above), and each lost
+  answer made a grab half a second longer. With that fixed in `Seeing.kt` it passed in every run
+  since.
 - An exiting window's tree can briefly fail to read ("a node went away"); the next frame is fine.
 
 ### Commands
@@ -547,7 +681,12 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-`SeeingTest` (24 tests, about 2 minutes) turns the service on in its setup through the
+The suite is 56 tests and takes about 2 min 45 s: `ActingTest` 27, `EmbeddedBrainTest` 4,
+`SeeingTest` 25. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+test. Run it more than once before trusting it: the failures the review of phase 5 found showed
+in one run of five.
+
+`SeeingTest` (about 2 minutes) turns the service on in its setup through the
 instrumentation shell and puts both settings back afterwards. Its `measure` test logs what a grab
 costs on the fixture and on Settings with the tag `FFTEST`; each test's logcat is kept in
 `app/build/outputs/androidTest-results/connected/<build type>/emulator-5584 - 16/`, where this

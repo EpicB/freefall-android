@@ -1,9 +1,11 @@
 package freefall.android
 
+import android.app.KeyguardManager
 import android.content.Intent
 import android.graphics.Rect
 import android.os.PowerManager
 import android.util.Log
+import android.view.accessibility.AccessibilityWindowInfo
 import android.view.WindowManager
 import android.widget.EditText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -32,19 +34,25 @@ import freefall.core.TaskUpdated
 import freefall.core.Transport
 import freefall.core.UserInterrupted
 import java.util.Collections
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -188,7 +196,12 @@ class ActingTest {
         saw("editor search")
     }
 
-    private fun keyboardUp() = shell("dumpsys input_method").contains("mInputShown=true")
+    /**
+     * The keyboard's window is on screen. `mInputShown=true` alone says that showing it was asked for:
+     * the keyboard takes Back only once its window is shown, and a Back pressed before that goes to the app.
+     */
+    private fun keyboardUp() = shell("dumpsys input_method").contains("mInputShown=true") &&
+        s.readWindows().orEmpty().any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && it.bounds.height() > 300 }
 
     /** What Back does while the keyboard is up (README, "Device facts"). */
     @Test fun backWithTheKeyboardUp() {
@@ -218,7 +231,9 @@ class ActingTest {
     }
 
     @Test fun openBringsTheAppToTheFront() {
-        Device.home()
+        // Home first, and seen to have happened: only then does the fixture in front show that `open` did it.
+        fun away() { Device.home(); waitFor("the fixture out of the front", 10_000) { s.frontTarget()?.takeIf { it.pkg != FIXTURE } } }
+        away()
         val h = Hands(s, null)
         assertEquals("workspace", act(h, Gesture.Open("fixture"), Mode.Drive))
         waitFor("fixture in front", 10_000) { s.frontTarget()?.takeIf { it.pkg == FIXTURE } }
@@ -228,6 +243,14 @@ class ActingTest {
         refused("open_not_found") { act(h, Gesture.Open(own), Mode.Drive) }
         // This app scope: only the target opens.
         refused("off_target_app") { act(Hands(s, Target("x.y", "X")), Gesture.Open("fixture"), Mode.Background) }
+        refused("open_not_found") { act(Hands(s, Target("x.y", "X")), Gesture.Open("x"), Mode.Background) }
+        away()
+        assertEquals("workspace", act(Hands(s, fixtureT), Gesture.Open("fixture"), Mode.Background))
+        waitFor("fixture in front again", 10_000) { s.frontTarget()?.takeIf { it.pkg == FIXTURE } }
+        // This app: the target is found by its package, so the name only has to be the session's target name.
+        away()
+        assertEquals("workspace", act(Hands(s, Target(FIXTURE, "Another name")), Gesture.Open("another name"), Mode.Background))
+        waitFor("fixture in front by its package", 10_000) { s.frontTarget()?.takeIf { it.pkg == FIXTURE } }
         refused("off_target_app") { act(Hands(s, fixtureT), Gesture.Open("https://example.org"), Mode.Background) }
     }
 
@@ -397,6 +420,34 @@ class ActingTest {
         assertNull(query().value)
     }
 
+    /** Rule 11, the other half: the screen is on and the lock screen shows. The emulator's lock screen is off: on for this test only. */
+    @Test fun rule11_lockedGivesNoFrameAndNoAction() {
+        val t = default()
+        val sc = Screen(s, t)
+        val q = query()
+        val power = s.getSystemService(PowerManager::class.java)
+        try {
+            shell("locksettings set-disabled false")
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("screen off", 10_000) { (!power.isInteractive).takeIf { it } }
+            shell("input keyevent KEYCODE_WAKEUP")
+            waitFor("screen on and locked", 10_000) { (power.isInteractive && s.getSystemService(KeyguardManager::class.java).isKeyguardLocked).takeIf { it } }
+            // Whole phone first: in This app scope the covered target gives no frame anyway.
+            assertNull(runBlocking { Screen(s, null).grab() })
+            assertNull(runBlocking { sc.grab() })
+            refused("bad_command") { act(Hands(s, null), Gesture.Tap(q.cx(), q.cy()), Mode.Drive) }
+            refused("bad_command") { act(Hands(s, null), Gesture.PressKey(Key.Back), Mode.Drive) }
+            refused("bad_command") { act(Hands(s, t), Gesture.Tap(q.cx(), q.cy()), Mode.Background) }
+            refused("bad_command") { act(Hands(s, t), Gesture.TypeText("x"), Mode.Background) }
+            refused("bad_command") { runBlocking { sc.act(q, AxAction.Insert, "x") } }
+            assertTrue(runCatching { runBlocking { sc.tree() } }.isFailure)
+        } finally {
+            shell("locksettings set-disabled true")
+            awake()
+        }
+        assertNull(query().value)
+    }
+
     // ---- end to end, with the embedded brain -----------------------------------------------
 
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
@@ -412,6 +463,10 @@ class ActingTest {
         override fun label(label: String, detail: String?) { labels += label }
         override fun say(text: String) { says += text }
         override fun task(update: TaskUpdated) { states += update.state }
+        val errors: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val closed: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        override fun error(code: String, message: String) { errors += "$code: $message" }
+        override fun closed(reason: String) { closed += reason }
         override suspend fun consent(all: List<String>, new: List<String>) = true
     }
 
@@ -465,6 +520,88 @@ class ActingTest {
         Thread.sleep(5_000)
         assertNull("a command acted after Stop", query().value)
         assertFalse(shows("Results for"))
+    }
+
+    // ---- the service around a task ---------------------------------------------------------
+
+    /** Turned off, the service ends its session and takes no task; turned on again, the next task runs (the brain is one per process). */
+    @Test fun taskAfterTheServiceWasOffAndOn() {
+        default()
+        val seen = Seen()
+        s.hooks = seen
+        s.brainConfig = brainConfig("fake:demo")
+        runBlocking { s.task("search for Jev", Mode.DryRun, thisApp = true) }
+        waitFor("task done", 30_000) { seen.states.takeIf { "done" in it } }
+        val old = s
+        Device.restoreSettings() // off, with its session open
+        waitFor("the service off", 10_000) { (FreefallService.connected.value == null).takeIf { it } }
+        waitFor("the old session closed", 10_000) { seen.closed.takeIf { it.isNotEmpty() } }
+        assertTrue("a task on a service that is off", runCatching { runBlocking { old.task("again") } }.exceptionOrNull() is IllegalStateException)
+        s = Device.service()
+        assertNotSame(old, s)
+        val again = Seen()
+        s.hooks = again
+        s.brainConfig = brainConfig("fake:demo")
+        default()
+        runBlocking { s.task("search for Jev", Mode.DryRun, thisApp = true) }
+        waitFor("second task done", 30_000) { again.states.takeIf { "done" in it } }
+    }
+
+    /** A task in another mode while one runs: the first ends, the new session gets its own frames. */
+    @Test fun aNewSessionWhileATaskRunsGetsFrames() = scripted("wait 4000\n---\ndone \"first\"") {
+        default()
+        val first = Seen()
+        s.hooks = first
+        s.brainConfig = brainConfig("fake:script")
+        runBlocking { s.task("first", Mode.Background, thisApp = true) }
+        waitFor("working", 20_000) { first.labels.takeIf { "Working" in it } }
+        ctx.cacheDir.resolve("fake-script.txt").writeText("done \"second\"")
+        val second = Seen()
+        s.hooks = second
+        runBlocking { s.task("second", Mode.DryRun, thisApp = true) }
+        waitFor("second task done", 30_000) { second.states.takeIf { "done" in it } }
+        // A task that got no frames is done too, but with an error before it.
+        assertEquals("the second task ran", emptyList<String>(), second.errors.toList())
+        // Hooks are read when they are called: the first session's end goes to the hooks set by then.
+        assertEquals(listOf("closed by the client"), second.closed.toList())
+    }
+
+    /** A text the brain refuses as busy changes nothing: frames still end when the running task does. */
+    @Test fun aRefusedTextDoesNotKeepFramesComing() = scripted("wait 3000\ndone \"first\"") {
+        default()
+        val seen = Seen()
+        s.hooks = seen
+        s.brainConfig = brainConfig("fake:script")
+        runBlocking {
+            s.task("first", Mode.Background, thisApp = true)
+            waitFor("working", 20_000) { seen.labels.takeIf { "Working" in it } }
+            s.task("second", Mode.Background, thisApp = true)
+        }
+        waitFor("the second text refused", 10_000) { seen.errors.takeIf { it.isNotEmpty() } }
+        waitFor("task done", 30_000) { seen.states.takeIf { "done" in it } }
+        assertEquals("one task ran: ${seen.states}", 1, seen.states.count { it == "done" })
+        Thread.sleep(Tuning.IDLE_GRACE_MS + 1_500)
+        val shots = s.screenshots.get()
+        Thread.sleep(3_000)
+        assertEquals("screenshots with no task running", shots, s.screenshots.get())
+    }
+
+    /** A task call cancelled while the user is asked for consent leaves no session open. */
+    @Test fun cancellingATaskWhileConsentIsAskedClosesTheSession() {
+        default()
+        val asked = CompletableDeferred<Unit>()
+        val closed = CompletableDeferred<String>()
+        s.hooks = object : Hooks {
+            override suspend fun consent(all: List<String>, new: List<String>): Boolean { asked.complete(Unit); awaitCancellation() }
+            override fun closed(reason: String) { closed.complete(reason) }
+        }
+        s.brainConfig = brainConfig("fake:demo")
+        runBlocking {
+            val call = launch(Dispatchers.Default) { s.task("search for Jev") }
+            withTimeout(30_000) { asked.await() }
+            call.cancelAndJoin()
+            assertEquals("closed by the client", withTimeout(5_000) { closed.await() })
+        }
     }
 
     // ---- a scripted brain -----------------------------------------------------------------

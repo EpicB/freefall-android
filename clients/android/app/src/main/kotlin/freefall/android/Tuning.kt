@@ -22,13 +22,15 @@ object Tuning {
     const val EVENT_DEBOUNCE_MS = 100L
 
     /**
-     * The first wait for a screenshot. Usual answers take 15 to 100 ms; the platform loses one now
-     * and then (README, "Device facts"), and past this wait the request is made once more.
+     * The longest one look at the screen may take, from before its first read of the trees to after
+     * its second (Screen.grab); the settling wait below is part of it. Two reads that agree say where
+     * a password field was at each of them, not in between: a field that leaves its place and is back
+     * within this time can still be in a picture under no mask, so keep it short. A look takes 110 to
+     * 250 ms on the emulator. One that runs out of this time gives no frame and is made once more:
+     * most often the platform lost a screenshot's answer (README, "Device facts").
+     * A phone whose looks often take longer sends few frames or none. Raise it then, knowingly.
      */
-    const val SCREENSHOT_FIRST_TIMEOUT_MS = 500L
-
-    /** The wait on the second request. Past it the frame is not sent. */
-    const val SCREENSHOT_TIMEOUT_MS = 2000L
+    const val LOOK_MAX_MS = 400L
 
     /**
      * The wait between reading where the password fields are and taking the pictures. A window's

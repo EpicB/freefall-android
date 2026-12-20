@@ -2,6 +2,7 @@ package freefall.android
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
+import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -24,10 +25,16 @@ import android.view.WindowManager
 import java.security.SecureRandom
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -41,18 +48,29 @@ import kotlinx.coroutines.withContext
  *
  * Reach it as [FreefallService.connected]: the instance once the system has connected it, null
  * otherwise. The tests run in this process and use the same field.
+ *
+ * The system makes a new instance every time the service is turned on. A session ends with its
+ * instance; the embedded brain is one per process and serves the next instance too.
  */
 class FreefallService : AccessibilityService() {
     companion object {
+        private const val TAG = "Freefall"
         private val current = MutableStateFlow<FreefallService?>(null)
         val connected: StateFlow<FreefallService?> = current
+
+        // One Python and one android_brain per process, so the running brain belongs to the process
+        // and not to a service instance. brainLock guards it and every call into android_brain.
+        private val brainLock = Any()
+        private var brain: Brain? = null
     }
+
+    private class Brain(val config: String, val port: Int, val token: String)
 
     /** Screenshots requested from the platform by this instance: one per window and try. */
     val screenshots = AtomicInteger()
 
-    /** When the last screenshot of each window was requested (ms, monotonic). */
-    internal val lastScreenshotAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /** When this instance last requested a screenshot (uptime ms). */
+    @Volatile internal var lastScreenshotAt = 0L
 
     /**
      * Rectangles of this app's own widgets in screen pixels (Phase 6 sets them as it shows and
@@ -81,9 +99,16 @@ class FreefallService : AccessibilityService() {
         return super.onUnbind(intent)
     }
 
+    @OptIn(DelicateCoroutinesApi::class)
     override fun onDestroy() {
         current.compareAndSet(this, null)
-        scope.cancel()
+        gone = true
+        scope.cancel() // frames and commands end here
+        // ponytail: the one coroutine that outlives this instance. It closes the open session's socket,
+        // which the cancelled scope does not do (the session's read loop just ends). It waits for a task()
+        // call that still holds the lock, such as one whose consent question is open. If that wait ever
+        // matters, make `:core`'s Session close its socket when its scope is cancelled.
+        GlobalScope.launch { lock.withLock { open?.session?.close(); open = null } }
         super.onDestroy()
     }
 
@@ -103,14 +128,13 @@ class FreefallService : AccessibilityService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
-    private var brain: Pair<String, Int>? = null // config, port
-    private var token = ""
+    @Volatile private var gone = false // destroyed: the system never connects this instance again
     private var open: Open? = null
     private var captures: Job? = null
 
     private class Open(val key: List<Any?>, val session: Session, val watch: Watch)
 
-    /** Busy or idle, from the brain's labels and task updates; null until it reacts to the latest text. */
+    /** Busy or idle, from the brain's labels and task updates; null while it has not reacted to the latest text. */
     private inner class Watch : Hooks {
         val busy = MutableStateFlow<Boolean?>(null)
         @Volatile var ended = false
@@ -119,7 +143,7 @@ class FreefallService : AccessibilityService() {
             when (label) {
                 "Thinking", "Working" -> busy.value = true
                 // An idle label from before the text (it can come around it) is not the end.
-                "Listening", "Paused" -> if (busy.value == true) busy.value = false
+                "Listening", "Paused" -> busy.compareAndSet(true, false)
             }
         }
         override fun task(update: TaskUpdated) {
@@ -129,7 +153,11 @@ class FreefallService : AccessibilityService() {
             }
         }
         override fun say(text: String) = hooks.say(text)
-        override fun error(code: String, message: String) = hooks.error(code, message)
+        override fun error(code: String, message: String) {
+            hooks.error(code, message)
+            // The brain refused the text (no key, an empty task): no task started, so no label follows.
+            busy.compareAndSet(null, false)
+        }
         override fun ink(mark: freefall.core.Ink) = hooks.ink(mark)
         override suspend fun confirm(summary: String, countdownS: Double) = hooks.confirm(summary, countdownS)
         override suspend fun consent(all: List<String>, new: List<String>) = hooks.consent(all, new)
@@ -141,79 +169,113 @@ class FreefallService : AccessibilityService() {
         }
     }
 
+    private fun alive() = check(!gone) { "the accessibility service is off" }
+
     /**
      * Gives the brain a task. A new session when mode, scope, target or brain changed, else the open
      * one. This app scope (`thisApp`) binds the app in front now. Throws SessionRefused when the
-     * brain is not ours or consent is no; IllegalStateException when This app finds no app in front.
+     * brain is not ours or consent is no; IllegalStateException when This app finds no app in front
+     * or the service is off. A call that is cancelled (the user backs out of the consent question)
+     * leaves no session open. A text the brain refuses, such as one given while a task runs, comes
+     * back through [Hooks.error] and leaves the running task as it is.
      */
     suspend fun task(text: String, mode: Mode = Mode.DryRun, thisApp: Boolean = false, driveConsent: Boolean = false): Unit = lock.withLock {
+        alive()
         val target = if (thisApp) frontTarget() ?: throw IllegalStateException("no app in front to limit the task to") else null
-        val port = brainPort()
-        val key = listOf(mode, target, driveConsent, port)
-        var o = open?.takeIf { it.key == key && !it.watch.ended }
-        if (o == null) {
+        val b = startedBrain()
+        alive()
+        val key = listOf(mode, target, driveConsent, b.token)
+        captures?.cancelAndJoin() // one capture loop per text, and none left on a session that is replaced
+        val o = open?.takeIf { it.key == key && !it.watch.ended } ?: run {
             open?.session?.close()
             open = null
             val display = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
             val watch = Watch()
             val screen = Screen(this, target)
             val session = Session(
-                SessionConfig(token, display.width(), display.height(), mode, target?.label, driveConsent),
-                LoopbackTransport(port), screen, screen, Hands(this, target), watch, consentStore, scope,
+                SessionConfig(b.token, display.width(), display.height(), mode, target?.label, driveConsent),
+                LoopbackTransport(b.port), screen, screen, Hands(this, target), watch, consentStore, scope,
             )
-            try { session.start() } catch (e: Exception) { session.close(); throw e }
-            o = Open(key, session, watch)
-            open = o
+            // Also when this call is cancelled while the user is asked for consent: no session stays open.
+            try { session.start() } catch (e: Exception) { withContext(NonCancellable) { session.close() }; throw e }
+            Open(key, session, watch).also { open = it }
         }
-        o.watch.busy.value = null
         val first = CompletableDeferred<Unit>()
-        if (captures?.isActive != true) captures = scope.launch {
-            val loop = launch { runCaptures { if (o.session.captureOnce()) first.complete(Unit) } }
+        val sent = CompletableDeferred<Unit>()
+        val frames = scope.launch {
+            val loop = launch {
+                runCaptures {
+                    // A frame that cannot be taken is a missing frame, not the end of the app.
+                    val ok = try { o.session.captureOnce() } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        Log.w(TAG, "no frame", e)
+                        false
+                    }
+                    if (ok) first.complete(Unit)
+                }
+            }
+            sent.await() // the quiet times count from the text, not from the wait for the first frame
             untilIdle(o.watch)
             loop.cancel()
-        } else first.complete(Unit)
-        if (!o.session.stopped) withTimeoutOrNull(Tuning.FIRST_FRAME_WAIT_MS) { first.await() }
-        o.session.sendText(text)
+        }
+        captures = frames
+        try {
+            if (!o.session.stopped) withTimeoutOrNull(Tuning.FIRST_FRAME_WAIT_MS) { first.await() }
+            alive()
+            // null: no reaction yet to this text. A busy brain stays busy: it refuses the text, and it
+            // sends a label only when the label changes, so none would follow.
+            o.watch.busy.compareAndSet(false, null)
+            o.session.sendText(text)
+            sent.complete(Unit)
+        } finally {
+            if (!sent.isCompleted) frames.cancel() // no text went out: no frames either
+        }
     }
 
-    /** Frames run until the brain is idle again for a moment, or it never reacts, or the session ends. */
+    /** Frames run until the brain has been idle for a moment, or never reacts to the text, or the session ends. */
     private suspend fun untilIdle(w: Watch) {
-        withTimeoutOrNull(Tuning.NO_REACTION_MS) { w.busy.first { it != null } } ?: return
         while (!w.ended) {
-            w.busy.first { it == false }
-            if (w.ended || withTimeoutOrNull(Tuning.IDLE_GRACE_MS) { w.busy.first { it == true } } == null) return
+            val seen = w.busy.value
+            if (seen == true) { w.busy.first { it != true }; continue }
+            val quiet = if (seen == null) Tuning.NO_REACTION_MS else Tuning.IDLE_GRACE_MS
+            withTimeoutOrNull(quiet) { w.busy.first { it != seen }; Unit } ?: return
         }
     }
 
     /** The user's Stop: no later command acts. */
     suspend fun stop() { lock.withLock { open }?.session?.stop() }
 
-    /** Ends the session and the brain (tests, and the app's own end). */
-    suspend fun shutdown() = lock.withLock {
-        captures?.cancel()
-        open?.session?.close()
-        open = null
-        brain?.let { withContext(Dispatchers.IO) { pyBrain().callAttr("stop") } }
-        brain = null
+    /** Ends the session and the process's brain (tests, and the app's own end). */
+    suspend fun shutdown() {
+        lock.withLock {
+            captures?.cancelAndJoin()
+            open?.session?.close()
+            open = null
+            withContext(Dispatchers.IO) {
+                synchronized(brainLock) { if (brain != null) { brain = null; pyBrain().callAttr("stop") } }
+            }
+        }
     }
 
-    /** The one place the brain is started: once per config, with a new token every start, off the main thread. */
-    private suspend fun brainPort(): Int = withContext(Dispatchers.IO) {
-        val cfg = brainConfig
-        brain?.takeIf { it.first == cfg }?.let { return@withContext it.second }
-        open?.session?.close()
-        open = null
-        if (brain != null) pyBrain().callAttr("stop")
-        brain = null
-        val bytes = ByteArray(32).also(SecureRandom()::nextBytes)
-        token = bytes.joinToString("") { "%02x".format(it) }
-        val port = pyBrain().callAttr("start", token, cfg).toInt()
-        brain = cfg to port
-        port
+    /**
+     * The one place the brain is started: once per config, with a new token every start, off the
+     * main thread. The brain it returns may have been started by an earlier service instance.
+     */
+    private suspend fun startedBrain(): Brain = withContext(Dispatchers.IO) {
+        synchronized(brainLock) {
+            val cfg = brainConfig
+            brain?.takeIf { it.config == cfg } ?: run {
+                brain = null // forgotten first: a stop or a start that fails leaves no dead port behind
+                pyBrain().callAttr("stop") // nothing when none runs; a running one closes its sessions
+                val token = ByteArray(32).also(SecureRandom()::nextBytes).joinToString("") { "%02x".format(it) }
+                Brain(cfg, pyBrain().callAttr("start", token, cfg).toInt(), token).also { brain = it }
+            }
+        }
     }
 
     private fun pyBrain(): PyObject {
-        if (!Python.isStarted()) Python.start(AndroidPlatform(this))
+        // The application's context: Python outlives this service instance.
+        if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
         return Python.getInstance().getModule("android_brain")
     }
 
