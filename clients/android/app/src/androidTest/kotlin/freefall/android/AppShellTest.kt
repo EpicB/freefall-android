@@ -462,6 +462,9 @@ class AppShellTest {
             Thread.sleep(500)
             assertTrue("the box is not a scroller", box.root is ScrollView)
             assertTrue("${onScreen(box.root)} off the screen $d", d.contains(onScreen(box.root)))
+            // Under the status bar: at the very top of a turned display its edge cut through the bar's icons (review of phase 13).
+            val bar = wm.currentWindowMetrics.windowInsets.getInsets(android.view.WindowInsets.Type.statusBars()).top
+            assertTrue("the box ${onScreen(box.root)} is on the status bar, $bar px high", onScreen(box.root).top >= bar)
             Device.onMain { (box.root as ScrollView).fullScroll(View.FOCUS_DOWN) }
             Thread.sleep(500)
             assertTrue("Go ${onScreen(box.go)} is off ${onScreen(box.root)}", onScreen(box.root).contains(onScreen(box.go)))

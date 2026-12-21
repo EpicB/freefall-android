@@ -124,7 +124,7 @@ class MainActivity : Activity() {
         setPadding(0, dp(6), 0, dp(6))
     }
 
-    /** Small print: the second ink, which keeps 4.5 to 1 on both surfaces in light and dark (LookTest). */
+    /** Small print: the second ink, which keeps 4.5 to 1 on both surfaces in light and dark (AppShellTest.everyTextColourKeepsItsContrast). */
     private fun note(words: String) = text(words, 14f, colour = c(R.color.ink2))
 
     private fun heading(words: String) = text(words, 18f, bold = true).apply { setPadding(0, 0, 0, 0); isAccessibilityHeading = true }

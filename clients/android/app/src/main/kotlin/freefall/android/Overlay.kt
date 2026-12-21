@@ -43,6 +43,7 @@ import android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
 import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
 import android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
@@ -163,6 +164,14 @@ class Overlay(
     /** How far right of and below its params the system can put a window of ours: the status bar and the display cutout (README, "Device facts"). */
     private fun insets(): Point = wm.currentWindowMetrics.windowInsets
         .getInsets(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).let { Point(it.left, it.top) }
+
+    /**
+     * The status bar's lower edge as a y of our windows' params: the system puts them below a cutout by itself, and
+     * not below the bar (README, "Where an overlay lands"). 0 upright on a phone whose cutout is as high as its bar.
+     */
+    private fun underBar(): Int = wm.currentWindowMetrics.windowInsets.let {
+        (it.getInsets(WindowInsets.Type.statusBars()).top - it.getInsets(WindowInsets.Type.displayCutout()).top).coerceAtLeast(0)
+    }
 
     /** The same for one window: as measured, else [insets]. */
     private fun offset(s: Shown): Point = s.off ?: insets()
@@ -314,6 +323,15 @@ class Overlay(
         setOnClickListener { onClick() }
     }
 
+    /**
+     * Allow counts once its panel has been whole for the settle time: a touch on its way to what was there before,
+     * or on a panel that still fades in, is not a yes (rules 3 and 6). A panel that never shows is never allowed.
+     * ponytail: the fade's length is added as a number. With the system's animations slowed down the fade ends later,
+     * and Allow counts as soon as the panel is whole; count from the fade's end if that ever matters.
+     */
+    private fun settled(panel: View, shownAt: Long) = panel.alpha == 1f &&
+        SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS + if (ValueAnimator.areAnimatorsEnabled()) Tuning.FADE_MS else 0
+
     private fun column(padded: Boolean = true) = LinearLayout(look).apply {
         orientation = LinearLayout.VERTICAL
         if (padded) { val p = dp(Tuning.PAD_DP + 4); setPadding(p, p, p, p); background = panel() }
@@ -413,7 +431,10 @@ class Overlay(
         }
 
         init {
-            listOf(title, step, caption).forEach { it.maxWidth = dp(Tuning.BUBBLE_MAX_DP); label.addView(it) }
+            // Each as wide as its own words. A text that fills its parent keeps its last measure when new words fit
+            // its old height, and the window was then sized for the words before (README, "Device facts", phase 13).
+            val own = LinearLayout.LayoutParams.WRAP_CONTENT
+            listOf(title, step, caption).forEach { it.maxWidth = dp(Tuning.BUBBLE_MAX_DP); label.addView(it, LinearLayout.LayoutParams(own, own)) }
             val p = dp(Tuning.PAD_DP)
             label.setPadding(p, p / 2, p, p / 2)
             label.background = panel(Tuning.LABEL_RADIUS_DP)
@@ -425,7 +446,7 @@ class Overlay(
             info.addView(drop, LinearLayout.LayoutParams(dp(Tuning.DROP_DP), dp(Tuning.DROP_DP)))
             info.minimumWidth = dp(Tuning.TOUCH_DP); info.minimumHeight = dp(Tuning.TOUCH_DP)
             info.isClickable = true
-            info.setOnClickListener { if (box == null) openBox() else closeBox() }  // openBox does nothing while Stop shows
+            info.setOnClickListener { openBox() }  // nothing while Stop shows; while the box is open the bubble is away
             // The long-click action (TalkBack, Switch Access) listens until the end of speech. A real touch never
             // gets here: Drag takes every touch, and a held one listens until it is let go.
             info.setOnLongClickListener { listen(held = false); true }
@@ -467,11 +488,15 @@ class Overlay(
         val stop = claims > 0
         b.stop.visibility = if (stop) View.VISIBLE else View.GONE
         stopShowing = stop
-        if (stop) closeBox() // nothing of ours covers Stop
+        if (stop) dropBox() // nothing of ours covers Stop
         val d = display()
         val s = shown[b.root]
-        if (!bubbleOn) {
-            if (s != null) { lastAt = Point(s.lp.x, s.lp.y); hide(b.root) }
+        // The bubble makes way for the task box, whose head carries the drop and the name meanwhile: the box is on
+        // top, and on a phone it reaches down to the bubble and cut through its label (review of phase 13).
+        if (!bubbleOn || box != null) {
+            // From the right edge it comes back at the right edge, whatever its label is by then.
+            // ponytail: its top is kept in pixels: when the display turns meanwhile, it is only kept on the screen.
+            if (s != null) { lastAt = Point(if (atRight(s)) Int.MAX_VALUE else s.lp.x, s.lp.y); hide(b.root) }
         } else if (s == null) {
             val at = lastAt
             size(b.root, params(0))
@@ -851,6 +876,8 @@ class Overlay(
             background = round(c(R.color.surfaceSunken), Tuning.FIELD_RADIUS_DP, c(R.color.hairlineStrong))
             val p = dp(Tuning.PAD_DP); setPadding(p, p, p, p)
             isSingleLine = true // before minHeight: it sets one line as the least height
+            // The keyboard's own key gives the task, as Go does: the keyboard can cover Go (below).
+            imeOptions = EditorInfo.IME_ACTION_GO
             minHeight = dp(Tuning.TOUCH_DP)
             minWidth = dp(Tuning.BOX_DP)
         }
@@ -896,6 +923,7 @@ class Overlay(
             setOnCheckedChangeListener { _, on -> Settings(service).alwaysListen = on; keepListening() }
         }
         b = Box(root, edit, modes, whole, thisApp, go, listen)
+        edit.setOnEditorActionListener { _, _, _ -> go(b); true } // the keyboard's key, and Enter on a real keyboard
         val buttons = LinearLayout(look).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
             addView(button("Close", filled = false) { closeBox() }.apply { contentDescription = "Close the task box" })
@@ -911,13 +939,19 @@ class Overlay(
         content.addView(buttons, spaced().apply { width = LinearLayout.LayoutParams.MATCH_PARENT; topMargin = dp(Tuning.PAD_DP) })
         val d = display()
         try {
-            // Focusable: it takes the keyboard while it is open, and only then.
-            show(root, d.width(), d.height() / 8, 0, WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            // Focusable: it takes the keyboard while it is open, and only then. At the top, under the status bar:
+            // the keyboard takes the lower part of the screen, and on a phone-sized display (360 x 800 dp) the box
+            // with the Keep listening row ends 35 dp above it (review of phase 13).
+            // ponytail: a box that reaches under the keyboard (large text, a taller keyboard) is not made smaller:
+            // the keyboard's own key gives the task, and closing the keyboard shows the rest. Upgrade: a box that
+            // scrolls in the room above the keyboard.
+            show(root, d.width(), underBar() + dp(Tuning.PAD_DP), 0, WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
             fadeIn(root)
             session?.cancel() // the box is for typing: the loop's microphone closes (Phase 12)
             // Back closes the box. A window of a service gets Back only through this callback (README, "Device facts").
             root.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { closeBox() }
             box = b
+            render() // the bubble makes way
             edit.requestFocus()
             // The keyboard is asked for once the window has the focus: asked before, it is ignored ("not served").
             // The system sometimes drops that request (PHASE_SERVER_UPDATE_CLIENT_VISIBILITY) while the window
@@ -937,12 +971,17 @@ class Overlay(
         }
     }
 
-    internal fun closeBox() {
-        val b = box ?: return
+    /** Main thread. Closes the task box; the bubble comes back. */
+    internal fun closeBox() { if (dropBox()) render() }
+
+    /** Takes the task box down; true when there was one. The bubble comes back with the next [render]. */
+    private fun dropBox(): Boolean {
+        val b = box ?: return false
         box = null
         service.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(b.text.windowToken, 0)
         hide(b.root)
         wake.trySend(Unit)
+        return true
     }
 
     private fun go(b: Box) {
@@ -954,6 +993,8 @@ class Overlay(
         // The pick is remembered (rule 1): the next box and every spoken task start from it.
         // Background forces This app, so it is not taken as the user's pick of scope.
         Settings(service).let { it.mode = mode; if (mode != Mode.Background) it.thisApp = thisApp }
+        // A typed task starts with an empty caption: a line left by the last hold or reply is not about it.
+        caption = null
         render()
         give(text, mode, thisApp)
     }
@@ -1015,7 +1056,7 @@ class Overlay(
         val total = (countdownS * 1000).toLong()
         val end = shownAt + total
         // An Allow in the pill's first moment is not counted: it may be a touch meant for what was there before.
-        val allow = button("Allow", filled = true) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
+        val allow = button("Allow", filled = true) { if (settled(root, shownAt)) answer.complete(true) }
             .apply { contentDescription = "Allow: $summary" }
         val cancel = button("Cancel", filled = false) { answer.complete(false) }.apply { contentDescription = "Cancel: $summary" }
         val top = LinearLayout(look).apply {
@@ -1124,7 +1165,7 @@ class Overlay(
         // An Allow in the question's first moment is not counted, as on the pill: the question opens a moment
         // after the user's tap on Go, and a second tap landing here must not be the yes of rule 3.
         val shownAt = SystemClock.uptimeMillis()
-        val allow = button("Allow", filled = true) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
+        val allow = button("Allow", filled = true) { if (settled(root, shownAt)) answer.complete(true) }
             .apply { contentDescription = "Allow sending the screen" }
         val cancel = button("Cancel", filled = false) { answer.complete(false) }.apply { contentDescription = "Do not send the screen" }
         val row = LinearLayout(look).apply {

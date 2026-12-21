@@ -28,8 +28,9 @@ installs over 0.1 and keeps its settings and saved key.
   remembers the last 10 things you asked, in memory only, with Forget.
 - **A new look** (phase 13). The drop shows the state by its colour; Stop is a red pill above it
   that stays where it is; the task box, the pill and the consent question are dark rounded panels;
-  the app's screen has a "Set up" list and a card for each part; a launcher icon. Nothing it does
-  changed.
+  the app's screen has a "Set up" list and a card for each part; a launcher icon. Two things work
+  differently since the review of phase 13: the task box opens at the top and the bubble is away
+  while the box is open, and the keyboard's own key gives the task, as Go does.
 
 ## Build
 
@@ -219,9 +220,105 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 ## The checks
 
 Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
-final state of phase 13 (21 Dec 2026), one after another; the table says what ran before the last
-source change. The device suite runs against the release build, as `PLAN.md` asks; it installs
-both fixture apps first.
+final state of the review of phase 13 (21 Dec 2026), one after another, after the last source
+change and starting from a clean build. The device suite runs against the release build, as
+`PLAN.md` asks; it installs both fixture apps first.
+
+| Check | Command | Result |
+|---|---|---|
+| The APK | `./gradlew clean :app:assembleRelease`, copied to `dist/freefall-v2.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme only, one signer); versionCode 13, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56857859 bytes, SHA-256 `8e95112f9591fe2a7579c9367be9965eecfed0a7f4cdd61942750a5f34f7cf21`; the device suite below tested these same bytes |
+| `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 16s; 73 tests, 0 failures |
+| Device suite, release, twice | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | first: "Finished 172 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 8m 53s; result XML 170 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`). Second: the same, "Finished 172 tests", BUILD SUCCESSFUL in 8m 59s; 170 tests, 0 failures, 0 errors, the same 2 skipped. The emulator lost 1 screenshot answer in the first run and 2 in the second ("Device facts", "Window pictures"); no test failed for it |
+| The review's eight device tests, five times | the same, with the review's five new tests and the three it changed (below) as the class filter | 8 tests, 0 failures, each of five runs in a row |
+| The step that was refused, 150 times | `OverlayTest.allowLetsTheBrainsStepAct` alone, in a fresh process each time | failed in 12 of 150 runs without the review's change to how a tree is read, in 0 of 150 with it. Run before the review's later changes, which do not touch the reading of trees |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5258 passed, 49 skipped in 431.35s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| Install over earlier versions, airplane mode | `adb install` of `dist/freefall-phase8.apk` (versionCode 1), then of `dist/freefall-phase12.apk` (12), each followed by `adb install -r dist/freefall-v2.apk` and `adb shell am start -W -n freefall.android/.MainActivity` | "Success" each time; versionCode 13; the app opened on `MainActivity`; then uninstalled, airplane mode off again |
+| Real presses in the task box | a test of the review's that is not kept, on the release build of the same sources: the task typed with `input text`, then `input tap` on Gboard's own key (upright), `input tap` on the "GO" of Android's full-screen editor (turned), `input keyevent 66` (Enter) | 3 tests, 0 failures: each press closed the box and gave the typed task once (a Dry-run mark came, one message was remembered) |
+
+Not run: anything on a real phone, with real speech or with a model; the look on a launcher that
+themes icons.
+
+**The review of phase 13** did not run the phase's checks again on its commit as it came. It
+started from the failure the phase had reported (the first run of the device suite in the phase's
+own table, below) and from the phase's pictures, which it took again, also on a display of a
+phone's size (360 x 800 dp; the emulator's is 411 x 914 dp). It changed six things in the app,
+added five device tests, changed three, and corrected this file where it differed. The brain's
+sources did not change. The table above is from after that. A first complete run of the same
+checks, before the last two changes (the bubble that makes way, the keyboard's key), had passed
+as well: 169 tests in the device suite then, 0 failures in both runs.
+
+- **A step was refused now and then although nothing on the screen had changed.** This is the
+  failure the phase saw once in its device suite. When two readers ask an app for its tree at the
+  same moment, Android can answer one of them with nothing for a node that is there ("Device
+  facts", "Trees", two readers at once), and the app has several readers: the frame loop, a
+  step's own look at its element, a Background step's walk to its node, and the check for
+  password fields under a mark. The read then gave up and the step was answered `stale_target`; a
+  Background step's walk left such a node out without a word. Both now ask once more for that one
+  node (`child(n, i)` in `Seeing.kt`). The readers have been in the app since version 1; how often
+  this happened before phase 13 was not measured. The new
+  `SeeingTest.twoReadersAtOnceEachGetTheWholeTree` failed before ("TreeUnreadable: a node went
+  away while it was read").
+- **The bubble's drop was pushed off the screen when only the state word changed.** The title
+  kept the width it was last measured with ("Device facts", "The look", a text that fills its
+  parent), so "Thinking" in a window sized for "Idle" put most of the drop beyond the right edge.
+  The label's three lines are now each as wide as their own words.
+  `OverlayTest.theBubbleFitsItsTitleWhenOnlyTheTitleChanges` failed before ("timed out after 5000
+  ms waiting for: Thinking alone in a capsule 230 px wide, with the whole drop at the screen's
+  edge").
+- **Allow could count on a panel that was still fading in** (rules 3 and 6). Allow counted half a
+  second after its panel was added. With the system's animations slowed down the fade lasts
+  longer than that, and a touch on a panel that had barely appeared was a yes. Allow now counts
+  once the panel is whole and has been up for the settle time and the fade's own time
+  (`settled()` in `Overlay.kt`), on the pill and on the consent question.
+  `OverlayTest.anAllowOnAPanelThatStillFadesInIsNotCounted` was not run against the phase's code
+  as it came: it was seen failing with the new condition on the panel being whole taken out again
+  ("an Allow on a panel that was at most 0.12178773 visible was counted").
+- **The task box cut through the bubble's label.** The box opened an eighth of the screen's
+  height down and is the window on top: with the Keep listening row it covered 41 dp of the
+  bubble's label on the emulator's display. It now opens at the top, under the status bar, and
+  since on a display of a phone's size it still reached 43 dp into the label, the bubble is away
+  while the box is open (the box's head carries the drop and the name) and comes back where it
+  was when Close, Back or Go take the box down. A tap on the bubble therefore only opens the box;
+  it used to close it too. `OverlayTest.theBubbleMakesWayForTheTaskBoxAndComesBack` failed before
+  ("timed out after 5000 ms waiting for: the bubble away while the box is open"), and so did
+  `rule5_ownWindowsAreBlackInFramesAndInNoTable` as changed ("the bubble is up with the box").
+  `AppShellTest.theQuestionAndTheBoxFitATurnedScreen` with its new line failed while the box
+  opened at the very top ("the box Rect(1394, 32 - 2400, 828) is on the status bar, 74 px high").
+- **The keyboard could cover Go.** On a display of a phone's size with 200% text the keyboard
+  covers the box's Close and Go, and the keyboard's own key only closed the keyboard. That key
+  now gives the task, as Go does, and so does Enter on a real keyboard. The box is not made
+  smaller ("Known limits (phase 13)"). `OverlayTest.theKeyboardsOwnKeyGivesTheTask` failed before
+  ("timed out after 5000 ms waiting for: the box closed by the keyboard's key"). It calls the
+  field's editor action itself; real presses are in the table above.
+- **A line from the task before stayed under a typed task.** The bubble's caption (what was
+  heard, or the last reply) was cleared for a spoken task only, so a typed task ran under an old
+  line until its first reply; this was so since version 1. `Overlay.go()` clears it.
+  `OverlayTest.rule1_theBoxDefaultsToDryRunAndWholePhone` with its new lines failed before
+  ("expected:<...ard false, caption '[]'> but was:<...ard false, caption '[an older line]'>").
+- **This file.** The phase's edit had rewritten the Brain-checks rows of four earlier records;
+  they are as they were again. The entries of "Known limits (phase 13)" on the marks, the turned
+  box and the Keep listening row are corrected. A comment in `MainActivity.kt` named a test class
+  that does not exist.
+- **The phase's two look tests were tried with a break each.** With the app's buttons made 40 dp
+  high, `AppShellTest.everyTouchTargetIsAtLeast48dp` failed ("under 48 dp: [MaterialButton
+  'Agree' 231x105, ..."); with the dark palette's `ink2` set to the light palette's value,
+  `AppShellTest.everyTextColourKeepsItsContrast` failed ("under 4.5 to 1: [dark ink2 on surface
+  2.60, dark ink2 on sunken 2.84]"). Both passed again with the breaks taken out.
+- **`OverlayTest`'s set-up closes a task box that a failed test left open.** Otherwise the test
+  after it failed too, for a reason of its own.
+- **The pictures were taken again** on the review's final sources: 100 at 411 x 914 dp
+  and 104 at 360 x 800 dp (light, dark, 200% text, turned, both marks while they are
+  up). They are kept with the review's report, not in the repository. What they showed and was
+  left as it is: "Known limits (phase 13)".
+- **The rule tests were counted again** from the result files: 95 (`:core` 24, device 71), at
+  least one for each rule from 1 to 14, all passed. None was added or taken out.
+  `rule1_theBoxDefaultsToDryRunAndWholePhone` checks one thing more, and
+  `rule5_ownWindowsAreBlackInFramesAndInNoTable` looks at the box and at the bubble one after the
+  other, since they are no longer up together.
+
+What phase 13 itself reported on its final state (21 Dec 2026, before the review) is kept for the
+record; its APK was replaced by the review's build. It ran its checks one after another, and its
+table says what ran before its last source change:
 
 | Check | Command | Result |
 |---|---|---|
@@ -255,7 +352,7 @@ The checks of the review of phase 12 (21 Dec 2026) are kept for the record:
 | `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 15s; 73 tests, 0 failures (`HeardTest` 21) |
 | Device suite, release, twice | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | first: "Finished 165 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 9m 2s; result XML 163 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`). Second: the same, "Finished 165 tests", BUILD SUCCESSFUL in 8m 49s; 163 tests, 0 failures, 0 errors, the same 2 skipped |
 | The review's four device tests, five times | the same, with the three new tests of `VoiceTest` and `rule13_aCallClosesTheMicrophone` as the class filter | 4 tests, 0 failures, each of five runs in a row |
-| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", run once, before the last source change (a gap in the app's screen, which the brain does not use); no second tries: pytest 5258 passed, 49 skipped in 436.85s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5258 passed, 49 skipped in 436.85s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
 | The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase12.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme); versionCode 12, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56819893 bytes, SHA-256 `1a5fe2452b0b4c2637cf053fb86f894ab133761fa96df1ee0292695028d907db` |
 | Install over phase 11 | with the emulator in airplane mode: `adb install dist/freefall-phase11.apk`, `adb install -r` the new APK, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; versionCode 11, then 12; the app opened on `MainActivity`; then uninstalled, airplane mode off again |
 
@@ -348,7 +445,7 @@ The checks of the review of phase 11 (21 Dec 2026) are kept for the record:
 | `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 15s; 52 tests, 0 failures |
 | Device suite, release, twice | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | first: "Finished 152 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 7m 38s; result XML 150 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`). Second: the same, "Finished 152 tests", BUILD SUCCESSFUL in 7m 34s; 150 tests, 0 failures, 0 errors, the same 2 skipped |
 | The held-finger tests, five times | the same, with the 12 held-finger tests of `ActingTest` as the class filter (phase 11's eleven and the review's one) | 12 tests, 0 failures, each of five runs in a row |
-| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", run once, before the last source change (a gap in the app's screen, which the brain does not use); no second tries: pytest 5252 passed, 49 skipped in 434.45s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5252 passed, 49 skipped in 434.45s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
 | The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase11.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme); versionCode 11, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56770741 bytes, SHA-256 `6225ebfd03c2e63ba5b6b70a8e3fa145b4aee25ad7e6c8f119671169260a8c15` |
 | Install over phase 10 | with the emulator in airplane mode: `adb install dist/freefall-phase10.apk`, `adb install -r` the new APK, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; versionCode 10, then 11 (versionName 0.2); the app opened on `MainActivity`; then uninstalled, airplane mode off again |
 
@@ -400,7 +497,7 @@ one above) are kept for the record:
 | `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 14s; 50 tests, 0 failures (five runs in a row before it, the same) |
 | Device suite, release, twice | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | first: "Finished 151 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 7m 30s; result XML 149 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`). Second: the same, "Finished 151 tests", BUILD SUCCESSFUL in 7m 31s; 149 tests, 0 failures, 0 errors, the same 2 skipped |
 | The held-finger tests, five times | the same, with the 11 new tests of `ActingTest` as the class filter | 11 tests, 0 failures, each of five runs in a row |
-| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", run once, before the last source change (a gap in the app's screen, which the brain does not use); no second tries: pytest 5252 passed, 49 skipped in 434.51s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5252 passed, 49 skipped in 434.51s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
 | `tests/test_android_platform.py`, five times | `.venv/bin/python -m pytest tests/test_android_platform.py` (repository root) | 36 passed, each of five runs in a row |
 | The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase11.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme); versionCode 11, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56770741 bytes, SHA-256 `6ea72c52de536d9ee6be600c920ae3e2275d1993ba6a3858ccc0334f74672605` |
 | Install over phase 10 | with the emulator in airplane mode: `adb install -r dist/freefall-phase11.apk` over `dist/freefall-phase10.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; versionCode 10, then 11 (versionName 0.2); the app opened on `MainActivity`; then uninstalled, airplane mode off again |
@@ -424,7 +521,7 @@ The checks of the review of phase 10 (21 Dec 2026, on its final state) are kept 
 | Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 140 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 6m 42s; result XML 138 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
 | The scroll and finger tests, five times | the same, with 13 tests of `ActingTest` as the class filter: the scrolls, the gesture in parts, the lift | 13 tests, 0 failures, each of five runs in a row |
 | The Stop tests, five times | the same, with `OverlayTest`'s `rule7_stopComesInAtOnceWithAnimationsOn`, `thePillDoesNotCoverStop` and `rule7_stopHoldsItsPlaceWhateverTheBubbleSays` and `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` as the class filter | 4 tests, 0 failures, each of five runs in a row |
-| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", run once, before the last source change (a gap in the app's screen, which the brain does not use); no second tries: pytest 5241 passed, 49 skipped in 424.13s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5241 passed, 49 skipped in 424.13s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
 | The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase10.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme); versionCode 10, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56754357 bytes |
 | Install over v1 | with the emulator in airplane mode: `adb install dist/freefall-phase8.apk`, `adb install -r dist/freefall-phase10.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; versionCode 1 and versionName 0.1, then 10 and 0.2; the app opened on `MainActivity`; then uninstalled |
 
@@ -737,8 +834,9 @@ A frame leaves out, on purpose:
   and never make it wait for the session: a read of one of this app's own windows from another
   thread is answered by the main thread. While that is blocked the read waits 5 s, and the window
   then counts as another app's, which in Whole phone scope means no frame.
-- Nodes. Take nodes only from `readWindows()` and `readTree`, or with
-  `getChild(i, AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE)`; `refresh()` is safe too.
+- Nodes. Take nodes only from `readWindows()` and `readTree`, or with `child(n, i)` in
+  `Seeing.kt`: a `getChild` with `FLAG_PREFETCH_UNINTERRUPTIBLE`, asked once more without a batch
+  when it comes back null ("Device facts", "Trees", two readers at once). `refresh()` is safe too.
   Never use `rootInActiveWindow`, `findFocus`, plain `getChild` or `getParent`: they answer from a
   cache that lags the screen.
 - The touch guard of phase 5 takes its region from `visibleScope(...)` with a window list read at
@@ -2094,7 +2192,10 @@ window.
   the top, the field, the four modes as Material filter chips with the chosen mode's line under
   them ("Dry-run: shows the steps, does nothing", "Guide: points, does nothing", "Background: acts
   inside this app", "Drive: touches the screen"), the scope chips, the Keep listening switch, and
-  Close and Go as pill buttons (Go filled orange with dark text).
+  Close and Go as pill buttons (Go filled orange with dark text). It opens at the right edge, at
+  the top, under the status bar. The bubble is away while it is open (the box's head carries the
+  drop and the name) and comes back where it was when Close, Back or Go take the box down. The
+  keyboard's own key gives the task, as Go does (both from the review of phase 13).
 - **The pill and the consent question**: the same panel. Allow and Cancel are pill buttons; the
   pill's countdown is a ring (amber on a hairline track) with the seconds left inside it.
 - **The marks** of Dry-run and Guide are as before.
@@ -2155,13 +2256,34 @@ surfaces (3.16 and 3.46; only hairlines and tracks use it), and the light ink on
   place: its touch region was read there on the first Stop of each of the two probe runs (one or
   two readings, about 15 ms), never on a later one ("Device facts"). Whether anything was drawn
   there was not seen. A tap there in that moment would stop the task.
-- **The Dry-run and Guide marks are not in the screenshots** of the design review: over the
-  launcher the screen could not be read, so no mark was drawn (the app's own log says so). Their
-  look did not change.
-- **Turned, with 200% text, the box opens Android's full-screen editor** for the field: the
-  system's own, not changed.
-- **With Keep listening's switch, the box is taller** and can cover the bubble's label. They are
-  separate windows; the bubble's own place does not change.
+- **A mark under the bubble's label does not show**: the bubble's window is above the marks'
+  layer. (The phase wrote here that the marks were not in its screenshots because the screen over
+  the launcher could not be read. On the final build it is read there, and the review's pictures
+  show both marks; their look did not change.)
+- **Turned, the box's field opens Android's full-screen editor**, at normal text size too: the
+  system's own, not changed. It covers the box while the task is typed. Its button reads "GO" and
+  gives the task, as Go does, in the mode and scope the box stands on, which are not in sight
+  then: the ones last used, unless a chip was touched first.
+- **The box is not made smaller for the keyboard.** On a display of a phone's size (360 x 800 dp)
+  the box with the Keep listening row ends about 35 dp above the keyboard. With 200% text there
+  the keyboard covers Close and Go: half of them at the least, all of them with Drive picked or
+  with the row. The keyboard's own key gives the task, and closing the keyboard shows the rest.
+  Upgrade: a box that scrolls in the room above the keyboard.
+- **Turned, the box with the Keep listening row starts in the status bar's zone**: 2 dp into it
+  on the emulator's display. On a display of a phone's size it starts at the very top and is as
+  high as the display lets it be; what does not fit scrolls inside the box. The box is drawn
+  above the bar.
+- **A display that turns while the box is open** brings the bubble back at its old place in
+  pixels, only kept on the screen.
+- **A change of the text size while the service runs** does not reach the bubble's text until the
+  service starts again. The box, the pill and the question are built anew each time.
+- **The title while a question waits.** While the pill waits, the title says "Working", with the
+  amber drop; while the consent question waits over a finished task, it still says "Done".
+- **In the app's screen**, a status line with nothing to say leaves a blank gap in the Voice card,
+  and "Last task" names the mode as the brain does (`dry_run`).
+- **A bubble put up again while Stop shows would come above Stop's window**: a window added later
+  is on top. The review found nothing in the app that does that: the bubble is down only until
+  the disclosure is agreed to and while the task box is open, and Stop shows in neither.
 - **The themed (monochrome) icon** was built and is in the APK; it was not looked at on a launcher
   that themes icons.
 - Nothing was looked at on a real phone.
@@ -2171,7 +2293,10 @@ surfaces (3.16 and 3.46; only hairlines and tracks use it), and the light ink on
 Install `freefall-v2.apk` over the app (settings and key are kept). Look at the bubble idle, with a
 task running (the turning ring and Stop above), Paused, Done and Error; the task box; the pill; the
 consent question; the app's screen in light and dark; and the icon in the app drawer and on the
-home screen. If something is hard to read or to touch, say which, and in which state.
+home screen. Tap the bubble: the box opens at the top, and the bubble is away until Close, Back
+or Go take the box down. Type a task and press the keyboard's own key (where Enter is; it shows an
+arrow or "Go") in place of Go. If the phone is set to large text, see whether the keyboard covers
+the box's buttons. If something is hard to read or to touch, say which, and in which state.
 
 ## Test emulator
 
@@ -2355,6 +2480,24 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   `clearCache()` was taken out. So `readWindows()` empties the cache, a window's root is always
   fetched fresh (*source*), and children are fetched with `FLAG_PREFETCH_UNINTERRUPTIBLE`; without
   that flag a batch of descendants arrives later and can be stale by then.
+- **Two readers at once** (review of phase 13; *source*, the Android 16 sources, and measured).
+  While a fetch of ours for a node waits in the app's queue and another reader's fetch brings the
+  same node in its batch, the app answers ours out of that batch, as one node
+  (`AccessibilityInteractionController.getSatisfiedRequestInPrefetch`, `:1199-1240`). A fetch
+  with `FLAG_PREFETCH_UNINTERRUPTIBLE` takes only a list
+  (`AccessibilityInteractionClient.java:677-711`), so `getChild` gives null for a node that is
+  there. The other reader can be another accessibility service or a second thread of this app,
+  and this app has several that can read at the same moment: the frame loop's look, a step's own
+  look at its element, a Background step's walk to its node, and, while a mark is up, the
+  overlay's check for password fields under it every 250 ms (`recheck()`). `readTree` then threw
+  "a node went away while it was read", and a step that named an element was answered
+  `stale_target`: 12 times in 150 runs of `OverlayTest.allowLetsTheBrainsStepAct`, each in a
+  fresh process. The walk in `Acting.kt` left such a child out without a word. `child(n, i)` in
+  `Seeing.kt`, which both use now,
+  asks once more without a batch (`getChild(i, 0)`): that fetch takes the one node, from the app
+  or from what the other reader's batch put in the cache after this look emptied it, so it is no
+  older than the look. A node that is gone is null both times. 0 of 150 after;
+  `SeeingTest.twoReadersAtOnceEachGetTheWholeTree` reads one tree from two threads 200 times.
 - A node's bounds follow its view at once (`translationY` moves them). The pixels are what the app
   drew last, a display frame or more behind. That is what the wait in step 4 of "How a frame is
   made" is for. With the wait removed, the two movement tests showed no password pixel in three
@@ -2461,6 +2604,8 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   answer made a grab half a second longer. With that fixed in `Seeing.kt` it passed in every run
   since.
 - An exiting window's tree can briefly fail to read ("a node went away"); the next frame is fine.
+  Until the review of phase 13 a second reader gave the same message for a node that was there
+  ("Seeing", "Trees", two readers at once).
 
 ### Overlay and control (phase 6, emulator-5584, Android 16)
 
@@ -2495,7 +2640,12 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   (136, 0) turned left (rotation 90) on this emulator; the status bar (74 px high when turned) adds
   nothing. `insets()` in `Overlay.kt` (status bars and cutout: (0, 136) and (136, 74)) is at least
   that, and stands in until a window is measured. With `FLAG_LAYOUT_NO_LIMITS` the system does not
-  keep a window on the display: `place()` does.
+  keep a window on the display: `place()` does. *Source* (review of phase 13): `WindowLayout.java:108-163`
+  in the Android 16 sources lays a window without `FLAG_LAYOUT_IN_SCREEN` and
+  `FLAG_LAYOUT_INSET_DECOR` out in what the display cutout leaves of the screen, and the system
+  bars take nothing from that. So a window asked at y 0 is on the status bar wherever the bar is
+  higher than the cutout (turned: all 74 px of it); `underBar()` is that difference, and the task
+  box opens that much lower.
 - **A turn of the display.** The service hears of it in `onConfigurationChanged`, when
   `maximumWindowMetrics` already has the turned display. The system first lays our windows out
   with their old params on the new display and tells each view its place; `refit()` then moves
@@ -2969,10 +3119,31 @@ screenrecord`) and screenshots, with the system's animations on for the probes o
   between buttons in a row was set while measuring and never resolved to a side. It is resolved
   now (`resolveLayoutDirection`), and the final APK shows the gap.
 - **Turned** (`user_rotation` 1): Stop stays above the bubble on screen; the box and the question
-  fit; with 200% text the box's field opens Android's full-screen editor.
+  fit; the box's field opens Android's full-screen editor, at normal text size as well (review of
+  phase 13; the phase wrote "with 200% text"). Since the review the editor's button reads "GO".
+- **A text that fills its parent keeps its last measure** (review of phase 13; *source*,
+  `TextView.checkForRelayout()`, `widget/TextView.java:11697-11749` in the Android 16 sources):
+  with a width other than `WRAP_CONTENT`, new words that fit the old height ask for no new
+  layout. The bubble's title kept the width of the word before, and the window was sized by it:
+  "Thinking" in a window sized for "Idle" put most of the drop beyond the screen's edge. The
+  label's three lines are `WRAP_CONTENT` now.
+- **The task box and the keyboard** (review of phase 13, the final build, in px, upright unless
+  said; Gboard, whose key for `IME_ACTION_GO` shows an arrow). At 411 x 914 dp (density 420): the
+  box at (74, 168) to (1080, 964), with the Keep listening row to y 1106; the keyboard's own
+  background starts at y 1517; with 200% text the box ends at y 1288, with the row at 1430. At
+  360 x 800 dp (`wm density 480`): the box at (130, 172) to (1080, 1225), its chips on two rows,
+  with the row to y 1387; the keyboard's background starts at y 1491; with 200% text the box ends
+  at y 1592, with the row at 1754, both under the keyboard's top. The keyboard is in the same
+  place at both text sizes. Turned, the box with the row starts at y 68, where the status bar
+  ends at 74, at 411 x 914 dp; at 360 x 800 dp it is at y 0 to 996 of 1080, the most its scrolling
+  root takes.
+- **Marks over the launcher** (review of phase 13): both are drawn there on the final build. A
+  mark under the bubble's label does not show: the marks' layer is added first, so the bubble's
+  window is above it.
 - **Screenshots of the design review**: 94 pictures (each bubble state, the box, the pill, the
   question, the app's screen; light, dark and 200% text; turned) and the launcher icon, kept with
-  the phase's report, not in the repository.
+  the phase's report, not in the repository. The review took them again on its final sources, with
+  both marks while they are up: 100 at 411 x 914 dp and 104 at 360 x 800 dp.
 
 ### Commands
 
@@ -2984,9 +3155,9 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 165 tests (phase 13): `ActingTest` 52, `AppShellTest` 29,
-`EmbeddedBrainTest` 4, `OverlayTest` 25, `SeeingTest` 26, `VoiceTest` 29. (Gradle's own last line
-says 167: it counts the two skipped tests twice.) It runs with the system's animations off
+The suite is 170 tests (review of phase 13): `ActingTest` 52, `AppShellTest` 29,
+`EmbeddedBrainTest` 4, `OverlayTest` 29, `SeeingTest` 27, `VoiceTest` 29. (Gradle's own last line
+says 172: it counts the two skipped tests twice.) It runs with the system's animations off
 (`animationsDisabled = true` in `app/build.gradle.kts`), and a phone has them on: a test of
 anything an animation could change turns them on for itself, as
 `OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 73 tests. A test that needs the microphone permission and does not run in

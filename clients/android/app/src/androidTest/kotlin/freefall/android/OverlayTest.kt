@@ -7,6 +7,7 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.EditorInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.chaquo.python.Python
@@ -55,7 +56,7 @@ class OverlayTest {
 
     @Before fun setUp() {
         s = Device.service()
-        Device.onMain { ov.showBubble(true) }
+        Device.onMain { ov.closeBox(); ov.showBubble(true) } // a box left open by a test that failed keeps the bubble away
         s.hooks = ov
     }
 
@@ -163,6 +164,8 @@ class OverlayTest {
     /** Rule 1: the box gives Dry-run in Whole phone unless the user picks otherwise; Background picks This app. */
     @Test fun rule1_theBoxDefaultsToDryRunAndWholePhone() {
         default()
+        // A line left on the bubble by an earlier hold or reply: a typed task starts without it (review of phase 13).
+        ov.say("an older line")
         Device.onMain { ov.openBox() }
         val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
         assertTrue(main { box.modes.getValue(Mode.DryRun).isChecked })
@@ -178,7 +181,7 @@ class OverlayTest {
         var atConsent: String? = null
         val hooks = object : Hooks by ov {
             override suspend fun consent(all: List<String>, new: List<String>): Boolean {
-                atConsent = main { "box ${ov.box != null}, keyboard ${s.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }}" }
+                atConsent = main { "box ${ov.box != null}, keyboard ${s.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }}, caption '${ov.bubble.caption.text}'" }
                 return true
             }
         }
@@ -188,7 +191,28 @@ class OverlayTest {
         tap(box.go)
         // The demo's first step is drawn as Dry-run's plan.
         waitFor("a Dry-run mark", 30_000) { main { ov.marks() }.firstOrNull { it.label?.startsWith("Dry-run") == true } }
-        assertEquals("box false, keyboard false", atConsent)
+        assertEquals("box false, keyboard false, caption ''", atConsent)
+    }
+
+    /**
+     * The keyboard's own key gives the task, as Go does. Found in the phase 13 review: with large text on a
+     * phone-sized display the keyboard covers the box's Close and Go.
+     */
+    @Test fun theKeyboardsOwnKeyGivesTheTask() {
+        default()
+        Device.onMain { ov.openBox() }
+        val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+        // With no task typed the key does nothing, like Go.
+        Device.onMain { box.text.onEditorAction(EditorInfo.IME_ACTION_GO) }
+        assertTrue("the key closed a box with no task in it", main { ov.box === box })
+        s.hooks = Yes()
+        s.brainConfig = brainConfig("fake:demo")
+        // As the keyboard does it: its action key ends in TextView.onEditorAction.
+        Device.onMain { box.text.setText("search for Jev"); box.text.onEditorAction(EditorInfo.IME_ACTION_GO) }
+        waitFor("the box closed by the keyboard's key", 5_000) { main { ov.box == null }.takeIf { it } }
+        // The demo's first step is drawn as Dry-run's plan: the task was given, in the box's mode.
+        waitFor("a Dry-run mark", 30_000) { main { ov.marks() }.firstOrNull { it.label?.startsWith("Dry-run") == true } }
+        assertEquals("the keyboard does not show its key as Go", EditorInfo.IME_ACTION_GO, main { box.text.imeOptions and EditorInfo.IME_MASK_ACTION })
     }
 
     // ---- Stop -----------------------------------------------------------------------------
@@ -519,6 +543,36 @@ class OverlayTest {
     }
 
     /**
+     * The bubble's window is as wide as what it says: the capsule hugs its title and the whole drop sits at the
+     * screen's edge, also when only the title changes. Found in the phase 13 review: the title kept the width it was
+     * last measured with, so "Thinking" in a window sized for "Idle" put most of the drop off the screen.
+     */
+    @Test fun theBubbleFitsItsTitleWhenOnlyTheTitleChanges() {
+        val d = s.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val b = ov.bubble
+        val release = runBlocking { ov.claimStop() }!! // also clears a Done or an Error that a test before this one left
+        try {
+            ov.say("")
+            for (name in listOf("Thinking", "Paused", "Working")) {
+                ov.label(name, null)
+                val want = main { kotlin.math.ceil(b.title.paint.measureText(name)).toInt() + b.label.paddingLeft + b.label.paddingRight }
+                waitFor("$name alone in a capsule $want px wide, with the whole drop at the screen's edge", 5_000) {
+                    val label = onScreen(b.label); val drop = onScreen(b.drop)
+                    (main { "${b.title.text}" == name && !b.root.isLayoutRequested } &&
+                        kotlin.math.abs(label.width() - want) <= 2 && drop.left == label.right && drop.right == d.right).takeIf { it }
+                }
+                // Said again with nothing changed, as the brain's labels come: this is the measure the title kept.
+                Thread.sleep(300)
+                ov.label(name, null)
+                Thread.sleep(300)
+            }
+        } finally {
+            release()
+            ov.say(""); ov.label("Listening", null)
+        }
+    }
+
+    /**
      * Rule 7: Stop is at its place in one step, also with the system's animations on. Android slides a window that
      * moves and changes size at once, and touches follow the sliding window: the slide took 0.3 s, and in its first
      * 0.1 s a touch on the bubble's text reached Stop, and one on Stop's place the app underneath (review of phase
@@ -670,6 +724,34 @@ class OverlayTest {
         }
     }
 
+    /**
+     * An Allow on a panel that still fades in is not a yes. With the system's animations slowed down the fade outlasts
+     * the settle time, which alone let such a touch through (review of phase 13). The other tests cannot see this:
+     * they run with animations off.
+     */
+    @Test fun anAllowOnAPanelThatStillFadesInIsNotCounted() = withScope { scope ->
+        val scale = "global animator_duration_scale"
+        val was = shell("settings get $scale").trim()
+        shell("settings put $scale 20") // the fade then takes 3.6 s
+        try {
+            waitFor("animations on in this app", 5_000) { android.animation.ValueAnimator.areAnimatorsEnabled().takeIf { it } }
+            val j = scope.async { ov.confirm("Press Search", 30.0) }
+            val p = pill()
+            Thread.sleep(Tuning.CONFIRM_SETTLE_MS + 200)
+            tap(p.allow)
+            val alpha = main { p.root.alpha }
+            assertTrue("the panel was whole when the tap came: nothing was tested", alpha < 1f)
+            Thread.sleep(300)
+            assertFalse("an Allow on a panel that was at most $alpha visible was counted", j.isCompleted)
+            waitFor("the whole panel", 10_000) { main { p.root.alpha == 1f }.takeIf { it } }
+            tap(p.allow)
+            assertTrue(runBlocking { withTimeout(10_000) { j.await() } })
+        } finally {
+            shell(if (was == "null") "settings delete $scale" else "settings put $scale $was")
+            Thread.sleep(300)
+        }
+    }
+
     /** The whole path: the brain asks before pressing Search, Allow lets the step act. */
     @Test fun allowLetsTheBrainsStepAct() = scripted("type #1 \"Jev\"\npress #2\n---\ndone \"found\"", """{"risk":4}""") {
         val t = default()
@@ -728,11 +810,48 @@ class OverlayTest {
         } finally {
             release!!()
         }
-        // The bubble with the task box.
+        // The task box: the bubble makes way for it (review of phase 13), so the box is all of ours on the screen.
         waitFor("Stop gone", 5_000) { (!stopShown()).takeIf { it } }
         Device.onMain { ov.openBox() }
         val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
-        check(ov.bubble.root, box.root)
+        assertFalse("the bubble is up with the box", up(ov.bubble.root))
+        check(box.root)
+        // The bubble alone, once it is back.
+        Device.onMain { ov.closeBox() }
+        waitFor("the bubble back", 5_000) { up(ov.bubble.root).takeIf { it } }
+        check(ov.bubble.root)
+    }
+
+    /**
+     * The bubble makes way for the task box and comes back where it was. Found in the phase 13 review: the box is on
+     * top, and where it reaches down to the bubble (the Keep listening row, a phone-sized display, large text, a
+     * bubble dragged up) it cut through the bubble's label.
+     */
+    @Test fun theBubbleMakesWayForTheTaskBoxAndComesBack() {
+        val d = s.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        fun settled(line: Boolean) = main { (ov.bubble.caption.visibility == View.VISIBLE) == line && !ov.bubble.root.isLayoutRequested } &&
+            up(ov.bubble.root) && onScreen(ov.bubble.root).right == d.right
+        try {
+            ov.say("a line that makes the bubble as wide as it gets")
+            waitFor("the bubble at the right edge with its line", 5_000) { settled(true).takeIf { it } }
+            val home = onScreen(ov.bubble.root)
+            tap(ov.bubble.info) // as the user opens the box: the bubble's window goes while it handles its own touch
+            waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+            waitFor("the bubble away while the box is open", 5_000) { (!up(ov.bubble.root)).takeIf { it } }
+            // What changes on the bubble meanwhile does not bring it back.
+            ov.say("")
+            Thread.sleep(500)
+            assertFalse("a change of its line brought the bubble back with the box open", up(ov.bubble.root))
+            Device.onMain { ov.closeBox() }
+            // Back at the right edge with its top where it was, though it is narrower now: kept at its old left, it would stand off the edge.
+            val back = waitFor("the bubble back at the right edge, its top at ${home.top}", 5_000) {
+                onScreen(ov.bubble.root).takeIf { settled(false) && it.top == home.top }
+            }
+            assertTrue("the bubble did not change while it was away: $back, before $home", back.width() < home.width())
+        } finally {
+            Device.onMain { ov.closeBox() }
+            ov.say("")
+        }
     }
 
     // ---- Guide: marks ---------------------------------------------------------------------

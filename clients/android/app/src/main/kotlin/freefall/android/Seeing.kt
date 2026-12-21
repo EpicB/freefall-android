@@ -170,7 +170,7 @@ fun readTree(root: AccessibilityNodeInfo, target: String?, passwords: MutableLis
             return AxNode(role = "field", secure = true, ofTarget = ofTarget, rect = rect, handle = n)
         }
         val kids = (0 until n.childCount).map { i ->
-            node(n.getChild(i, FETCH) ?: throw TreeUnreadable("a node went away while it was read"))
+            node(child(n, i) ?: throw TreeUnreadable("a node went away while it was read"))
         }
         val role = if (n.isImportantForAccessibility) role(n) else ""
         val field = role == "field" || role == "combobox"
@@ -218,6 +218,16 @@ internal fun place(onScreen: Rect, inWindow: Rect, w: Int, h: Int): Point? {
 
 /** With UNINTERRUPTIBLE the app answers with the node and its batch at once; without it the batch comes later, and can be stale by then. */
 private const val FETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID or AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE
+
+/**
+ * Child `i` of `n`, fetched with its batch; null when it is gone.
+ *
+ * Android answers such a fetch with nothing when another reader (a second thread of this app, another accessibility
+ * service) asks the same app for the same node at the same moment: the app answers the fetch that waits out of the
+ * other's result, as one node, and a fetch with UNINTERRUPTIBLE only takes a list (README, "Device facts"). So a
+ * null is asked once more without a batch: that fetch takes the one node. A node that is gone is null both times.
+ */
+internal fun child(n: AccessibilityNodeInfo, i: Int): AccessibilityNodeInfo? = n.getChild(i, FETCH) ?: n.getChild(i, 0)
 
 /**
  * A password field: marked as one, or typed as one. A "show password" switch takes the mark away

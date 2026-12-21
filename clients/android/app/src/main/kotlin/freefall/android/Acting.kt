@@ -627,9 +627,6 @@ internal fun FreefallService.act(target: Target?, node: AxNode, action: AxAction
 
 // ---- nodes ------------------------------------------------------------------------------------------
 
-/** With UNINTERRUPTIBLE the app answers with the node and its batch at once (README, "Nodes"). */
-private const val FETCH = AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID or AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE
-
 private fun click(n: AccessibilityNodeInfo, action: Int) {
     if (!n.performAction(action)) throw DeviceError("bad_command: the app refused the action")
 }
@@ -644,7 +641,7 @@ private class Walk(val root: AccessibilityNodeInfo) {
     private var count = 0
     fun kids(n: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
         if (++count > Tuning.TREE_NODE_LIMIT) throw DeviceError("bad_command: the app's screen is too large to read")
-        return (0 until n.childCount).mapNotNull { n.getChild(it, FETCH) }
+        return (0 until n.childCount).mapNotNull { child(n, it) }
     }
 }
 

@@ -511,6 +511,27 @@ class SeeingTest {
         assertNull(whole.why)
     }
 
+    /**
+     * Two readers at once each get the whole tree. Android answers one of two fetches of the same node with nothing
+     * (README, "Device facts"), and a reader took that for a node that went away: the step the user had just allowed
+     * was refused, about once in twelve.
+     */
+    @Test fun twoReadersAtOnceEachGetTheWholeTree() {
+        fixture()
+        val whole = fixtureNodes().first.size
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            repeat(200) { round ->
+                val go = CountDownLatch(1)
+                val both = List(2) { pool.submit<Int> { go.await(); fixtureNodes().first.size } }
+                go.countDown()
+                assertEquals("round $round", listOf(whole, whole), both.map { it.get() })
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
     @Test fun frameShapeAndCount() {
         val t = fixture()
         val a = grabFrame(Screen(s, t))
