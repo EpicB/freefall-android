@@ -37,16 +37,18 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 `-r` keeps the app's settings and saved key when it replaces an older install. Android does not
 mark an app installed this way as restricted, so its accessibility service can be switched on
-straight away (seen on the emulator).
+straight away (seen on the emulator, in Android's own Settings screen: "Switching the service on
+by hand" under "Hand-over (phase 9)" in Device facts).
 
 **Way 2, from the file (*unverified* here; what is known comes from the user's own phone).** Copy
 `app-release.apk` to the phone and open it in a file manager. Android asks whether that app may
 install unknown apps: allow it, for this install. Then:
 
-- Google Play Protect stopped the first install from the file (told by the user): the APK is not
-  from Play and is signed with a debug key, so Play Protect does not know it. Install only an APK
-  you built yourself or got from someone you trust, and allow only this one app; leave Play
-  Protect on.
+- Google Play stopped the first install from the file on the user's phone ("app not downloaded",
+  told by the user); the user then got the app installed. Why it was stopped was not looked into
+  here. The likely cause is Play Protect, which does not know an app that is not from Play.
+  Install only an APK you built yourself or got from someone you trust, and allow only this one
+  app; leave Play Protect on.
 - An app installed from a file is restricted (Android 13 and later): its accessibility service
   is greyed out until you open Settings, Apps, Freefall, the three-dot menu at the top right, and
   choose **Allow restricted settings**. Freefall's screen says the same under "Accessibility
@@ -160,6 +162,19 @@ asks; it installs both fixture apps first.
 | The APK | `apksigner verify --print-certs`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2); only `INTERNET` and `RECORD_AUDIO`; not debuggable; details under "Hand-over (phase 9)" in Device facts |
 | Install and start | `adb install -r app/build/outputs/apk/release/app-release.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success"; the app opened on its first-start explanation (Agree / Not now); then uninstalled |
 
+**The review of phase 9** ran the checks again, on the same commit and the same APK file (the
+device suite did not rebuild it: same SHA-256 before and after). `:core:test --rerun-tasks`: 42
+tests, 0 failures. The release device suite: "Finished 121 tests", BUILD SUCCESSFUL in 5m 40s;
+result XML 119 tests, 0 failures, 0 errors, the same 2 skipped. The brain checks: "brain checks
+passed", no second tries; pytest 5230 passed, 49 skipped in 428.09s; cargo 188 passed, 0 failed,
+1 ignored; the release test 2 passed. `apksigner` and `aapt2` gave the facts listed under
+"Hand-over (phase 9)", and `keytool` showed the signing certificate to be the one in
+`~/.config/.android/debug.keystore`. The list of rule tests was built again from the sources (67
+names) and compared with the result files and with the table below: every one ran and passed,
+and the table names every one. A second break of the on-disk test, in the app this time:
+with `Screen.encode` writing each frame to `files/last-frame.jpg`, the test failed on that file;
+put back, it passed.
+
 **Rules → named tests.** Each of the eleven rules under "Rules that must hold" in `PLAN.md` has
 tests named after it (`ruleN_…`), and each of them ran and passed in the runs above (device tests:
 the release run and the debug run; `:core` tests: the `:core:test` run).
@@ -209,9 +224,11 @@ device runs. The first column shortens `PLAN.md`'s wording.
 ## Never verified on a real phone
 
 Everything above ran on the emulator (`emulator-5584`, Android 16, x86_64). Told by the user from
-their own phone, not seen here: the install from the file and Play Protect's stop, the
-accessibility warning, and the first task's answer quoted under "The capture fix" (whose cause
-there is not confirmed). Not verified at all:
+their own phone, not seen here: the install from the file and Google Play stopping the first try,
+the accessibility warning, and the first task's answer quoted under "The capture fix" (whose
+cause there is not confirmed). That answer is the embedded brain's own sentence
+(`src/freefall/server/session.py`), so the brain started and answered on that phone; the phone's
+model and processor are not known here. Not verified at all:
 
 - the restricted-settings step and its wording (way 2 of Install);
 - the screen's timings on a phone (looks, frames, the 400 ms and 2500 ms limits);
@@ -219,7 +236,9 @@ there is not confirmed). Not verified at all:
 - a real touch that interrupts a Drive gesture (the nack path; "Acting" in "Device facts");
 - the microphone, on-device recognition and spoken replies with real sound;
 - the arm64 build itself: every automated run used the x86_64 libraries;
-- the manual steps above, with any model.
+- the manual steps above on a real phone. (On the emulator steps 1 to 5 were run by hand with a
+  real model, DeepSeek, with Stop by its button: "A real model" in "Device facts". Step 6 needs
+  sound, which the emulator does not have.)
 
 The rest of this file is the record of each phase, in order: what was built, how it works, where it
 differs from `PLAN.md`, its known limits, and the breaks that showed its tests catch a fault.
@@ -1647,8 +1666,8 @@ the first runs with a real model: every task before ran with a scripted one.
 - Looks took 110 to 216 ms.
 - The key was in no logcat line and, in plain, in no file of the app's data directory.
 
-**From the real phone** (told by the user, not seen here): Google Play Protect stopped the
-install of the APK file at first; Android warned "access to this permission can put your
+**From the real phone** (told by the user, not seen here): Google Play stopped the install of
+the APK file at first ("app not downloaded"); Android warned "access to this permission can put your
 financial info at risk"; the first task got the answer quoted under "The capture fix", in the
 bubble, so the service was on.
 
@@ -1665,16 +1684,18 @@ MCP control file (`control-*.json`, only from `freefall.server.serve`, which the
 `android_brain` opens no control socket), and `chatgpt-workdir/` (only for the `chatgpt:`
 provider, which the app does not offer). The task list (`TaskStore`) of a served session is
 in memory. The brain also reads a config file (`~/.config/freefall/config.toml`, or
-`freefall.toml` in its working folder) and `FREEFALL_*` variables; the app writes no such file and
-sets no such variable, so `log_sessions` keeps its default, off, and `android_brain.py` overrides
-nothing but `stt`.
+`freefall.toml` in its working folder) and `FREEFALL_*` variables. The app writes no such file.
+The only variables it sets, in its own process and for as long as the brain runs, are the user's
+API keys (`…_API_KEY`) and `FREEFALL_APP_KEYS`, which names them; none of them is a setting. So
+`log_sessions` keeps its default, off, and `android_brain.py` overrides nothing but `stt`.
 
 `AppShellTest.theBrainKeepsNoScreenOrTextOnDisk` runs a scripted Background task end to end with
 the app's own configuration (no `data_dir`), stops the brain, then walks the whole data directory
 from inside the app's process. It fails if a file written since the task began holds a JPEG or
 PNG signature (raw or base64), the task's text or the typed text, and it logs every file written
-since the task began, path and size, with the tag `Freefall`. This replaces PLAN.md's `run-as`
-listing, and it runs on the release build too. Run alone (debug build) it listed:
+since the task began, path and size, with the tag `Freefall`. It makes a test of PLAN.md's
+`run-as` look, and it runs on the release build too (the look by hand is below). Run alone (debug
+build) it listed:
 
 ```
 /data/user/0/freefall.android/shared_prefs/settings.xml 146 bytes
@@ -1687,6 +1708,22 @@ own preferences (its choices and the remembered consent); `acting.lock` is the b
 file for Background and Drive. Nothing was switched off: nothing that records screens
 or text is on. As a check of the check, `log_sessions` turned on in the test's configuration
 made it fail on `files/.freefall/runs/s_….jsonl` (876 bytes); the test was then put back.
+
+**The same look by hand, with `run-as`** (the review of phase 9, as `PLAN.md` asks: the debug
+build, airplane mode on). A Dry-run task typed in the box over the fixture, with no key saved:
+the consent question named "OpenRouter (Anthropic model)", three looks were taken after Allow,
+and the brain answered "No key for OpenRouter. Paste it in Settings > Models." Then
+`adb shell run-as freefall.android` listed the data directory: 56 files. 53 are Chaquopy's
+unpacked Python runtime under `files/chaquopy/`, all from the APK (its bootstrap and standard
+library, native libraries, the certificate bundle, parts of the installed packages, and the
+brain's three JSON data files). The other three are `files/profileInstalled` (24 bytes, androidx's
+marker), `shared_prefs/chaquopy.xml` (2157 bytes, Chaquopy's list of what it unpacked) and
+`shared_prefs/settings.xml` (256 bytes: the first-start answer and the remembered consent name).
+`cache/`, `code_cache/` and `no_backup/` held no file, and there was no `files/.freefall`
+(Dry-run takes no acting lock). No file held the task's made-up word ("Zimbravex") or the
+made-up word that stood on the fixture's screen ("Qorvexal"), none began with a JPEG or PNG
+signature, and none was newer than `settings.xml`, which is written when the consent answer is
+stored, as the task starts.
 
 **The APK** (21 Dec 2026, after `./gradlew clean :app:assembleRelease`; unchanged after both
 device runs), read with build-tools 36.1.0:
@@ -1702,6 +1739,18 @@ device runs), read with build-tools 36.1.0:
   targetSdk 36, compileSdk 36, native code `arm64-v8a` and `x86_64`, no `application-debuggable`
   line, one accessibility service, implied feature `android.hardware.microphone`.
 - Permissions: `android.permission.INTERNET` and `android.permission.RECORD_AUDIO`, nothing else.
+
+**Switching the service on by hand** (the review of phase 9: the release APK installed with
+`adb install`, the emulator in airplane mode, every step a tap on the screen). After Agree,
+**Open accessibility settings** opened Android's Accessibility page. Freefall stood there under
+"Downloaded apps" as "Off / Reads the screen and acts for you while a task you gave runs", not
+greyed out. Its page has the switch "Use Freefall"; switching it on brought Android's question
+"Allow Freefall to have full control of your device?" (Allow / Deny / Uninstall). After Allow,
+`enabled_accessibility_services` held `freefall.android/freefall.android.FreefallService`. Back
+in Freefall the line read "Freefall's service is on. To give a task, go to the home screen or the
+app you want help with, then tap the Freefall bubble." and the bubble showed "Idle" at the right
+edge. So an app installed by `adb` is not held back as a restricted setting on this emulator.
+Android's question here did not have the "financial info" warning the user saw on their phone.
 
 ### Commands
 
