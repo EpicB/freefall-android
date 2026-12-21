@@ -105,10 +105,11 @@ object Tuning {
      */
     const val SWIPE_STROKES_MAX = 5
     /**
-     * A part of a gesture whose end the system has not reported this long after its own time is taken as
-     * ended, when lifting a finger, so Stop never waits for a callback that does not come (rule 7). Only the
-     * lift is bounded: the answer comes on the main thread, seen busy 4.4 s once on the emulator while an app
-     * started, and a bound on every part turned that late answer into a failed scroll.
+     * When lifting a finger, a part of a gesture is waited for only this long after its own time, so Stop
+     * never waits for a callback that does not come (rule 7); the lift is sent all the same, and its own
+     * answer is waited for as long at most. Only the lift is bounded: the answer comes on the main thread,
+     * seen busy 4.4 s once on the emulator while an app started, and a bound on every part turned that late
+     * answer into a failed scroll.
      */
     const val GESTURE_CALLBACK_MARGIN_MS = 500L
     /** A stroke is checked against the scope every this many pixels. */

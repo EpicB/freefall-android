@@ -136,7 +136,15 @@ class Overlay(
     private fun params(flags: Int) = WindowManager.LayoutParams(
         0, 0, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         flags or FLAG_NOT_TOUCH_MODAL or FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT,
-    ).apply { gravity = Gravity.TOP or Gravity.START; fitInsetsTypes = 0 }
+    ).apply {
+        gravity = Gravity.TOP or Gravity.START; fitInsetsTypes = 0
+        // A window that moves and changes size at once goes to its new place in one step. Android's own way is to
+        // slide it there, and touches follow the sliding window: with Stop coming in above the bubble the slide
+        // took 0.3 s, and in its first 0.1 s a touch on the text reached Stop and one on Stop's place the app
+        // underneath (measured with animations on, review of phase 10; the device tests run with them off).
+        // README, "Device facts".
+        setCanPlayMoveAnimation(false)
+    }
 
     /** How far right of and below its params the system can put a window of ours: the status bar and the display cutout (README, "Device facts"). */
     private fun insets(): Point = wm.currentWindowMetrics.windowInsets
@@ -322,7 +330,13 @@ class Overlay(
 
     // ---- the bubble and Stop: one window ------------------------------------------------------
 
-    /** `info` is the bubble proper (state, step, caption); `stop` shows below it while a task runs. */
+    /**
+     * `info` is the bubble proper (state, step, caption); `stop` shows above it while a task runs. Above, because
+     * the window keeps its top, and its width too while Stop shows (Stop alone sets it: `info` fills what there is),
+     * so Stop holds its place while the text under it grows and shrinks, and a finger on its way to Stop still
+     * lands on it (rule 7; phase 10 review: under the text it went 23 px up as a task began and 135 px down under
+     * three lines of caption, and a tap missed it once in a whole run).
+     */
     internal inner class Bubble {
         val root = column()
         val info = column(padded = false)
@@ -343,8 +357,8 @@ class Overlay(
             // gets here: Drag takes every touch, and a held one listens until it is let go.
             info.setOnLongClickListener { listen(held = false); true }
             info.setOnTouchListener(Drag())
+            root.addView(stop, spaced().apply { topMargin = 0; bottomMargin = dp(Tuning.PAD_DP / 2) })
             root.addView(info)
-            root.addView(stop, spaced())
         }
     }
 
@@ -357,6 +371,8 @@ class Overlay(
     @Volatile var stopShowing = false; private set
     /** main. Where the bubble was when it was last taken down. */
     private var lastAt: Point? = null
+    /** main. How far up the window went to let Stop in above the bubble; it comes back down as far when Stop goes. */
+    private var raised = 0
 
     /** Main thread. Shows or hides the bubble. */
     fun showBubble(on: Boolean) {
@@ -378,12 +394,13 @@ class Overlay(
         b.caption.maxLines = if (state == State.Error) 8 else 3
         b.info.contentDescription = listOfNotNull("Freefall: ${b.title.text}", shownStep, caption, "Tap to give a task, hold to talk").joinToString(". ")
         b.info.visibility = if (bubbleOn) View.VISIBLE else View.GONE
+        val stopWas = b.stop.visibility == View.VISIBLE
         b.stop.visibility = if (claims > 0) View.VISIBLE else View.GONE
         stopShowing = claims > 0
         if (claims > 0) closeBox() // nothing of ours covers Stop
         val s = shown[b.root]
         if (!bubbleOn && claims == 0) {
-            if (s != null) { lastAt = Point(s.lp.x, s.lp.y); hide(b.root) }
+            if (s != null) { lastAt = Point(s.lp.x, s.lp.y + raised); raised = 0; hide(b.root) }
             return
         }
         val d = display()
@@ -400,7 +417,20 @@ class Overlay(
         // At the right edge it stays there as it grows or shrinks.
         val atRight = s.lp.x + s.lp.width + offset(s).x >= d.width() - 1
         size(b.root, s.lp)
-        move(b.root, if (atRight) d.width() else s.lp.x, s.lp.y)
+        // Stop comes in above the bubble, and the window goes up by as much, so the bubble under it stays where
+        // it is; the window comes back down when Stop goes. At the top of the screen the bubble gives way instead.
+        // ponytail: a window first shown with Stop in it is not raised, so there the bubble goes up when Stop goes;
+        // and a drag that is on when Stop comes in carries on from the old top, so the bubble ends that much lower.
+        // Near the bottom edge a taller text still pushes the window up, and Stop with it: keep the window's top
+        // and cut the text instead if a finger ever misses Stop there.
+        // ponytail: Stop and the bubble share one window, so it moves and changes size when Stop comes or goes,
+        // and for some 50 ms the system still takes touches at its old place: a touch on the text can land on
+        // Stop (README, "Known limits"). Upgrade: Stop in a window of its own that never moves while it shows.
+        val y0 = s.lp.y
+        val stop = claims > 0
+        val y = if (stop == stopWas) y0 else if (stop) y0 - b.stop.measuredHeight - dp(Tuning.PAD_DP / 2) else y0 + raised
+        move(b.root, if (atRight) d.width() else s.lp.x, y)
+        if (stop != stopWas) raised = if (stop) y0 - s.lp.y else 0
     }
 
     /**

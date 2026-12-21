@@ -111,8 +111,9 @@ install unknown apps: allow it, for this install. Then:
 - **Consent.** Before the first picture goes to a company, a question names it. **Allow** (a tap
   in its first half second is not counted), **Cancel**, Back, Stop, or no answer within 60 s is
   no. The answer is remembered; a company not named before is asked about again.
-- **Stop.** While a task runs, a red **Stop** shows under the bubble. It, or **Volume Down twice**
-  within a second, ends the task at once; it also answers an open question or pill with no.
+- **Stop.** While a task runs, a red **Stop** shows above the bubble, and stays at that spot
+  whatever the bubble says. It, or **Volume Down twice** within a second, ends the task at once;
+  it also answers an open question or pill with no.
 - **The confirmation pill.** Before a step the brain counts as risky, a pill shows what it would do,
   a countdown, **Allow** and **Cancel**. No answer in time is Cancel; the model cannot press it.
 - **Voice.** Hold the bubble (about 0.4 s, or your own touch-and-hold delay when longer), say the
@@ -164,17 +165,44 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 ## The checks
 
 Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
-final state of the phase 10 fix (21 Dec 2026), one after another after the last source change. The device
-suite runs against the release build, as `PLAN.md` asks; it installs both fixture apps first.
+final state of the review of phase 10 (21 Dec 2026), one after another after the last source
+change. The device suite runs against the release build, as `PLAN.md` asks; it installs both
+fixture apps first.
 
 | Check | Command | Result |
 |---|---|---|
 | `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 14s; 42 tests, 0 failures |
-| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 137 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 6m 32s; result XML 135 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
-| The fix's tests, five times | the same, with the 11 scroll and finger tests of `ActingTest` as the class filter | 11 tests, 0 failures, each of five runs in a row |
-| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5241 passed, 49 skipped in 424.38s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
-| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase10.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies; versionCode 10, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56754357 bytes |
-| Install over v1 | `adb uninstall freefall.android`, `adb install dist/freefall-phase8.apk`, `adb install -r dist/freefall-phase10.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; the app then reported versionCode 10 and opened on `MainActivity`; then uninstalled (phase 10; not run again for the fix) |
+| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 140 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 6m 42s; result XML 138 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
+| The scroll and finger tests, five times | the same, with 13 tests of `ActingTest` as the class filter: the scrolls, the gesture in parts, the lift | 13 tests, 0 failures, each of five runs in a row |
+| The Stop tests, five times | the same, with `OverlayTest`'s `rule7_stopComesInAtOnceWithAnimationsOn`, `thePillDoesNotCoverStop` and `rule7_stopHoldsItsPlaceWhateverTheBubbleSays` and `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` as the class filter | 4 tests, 0 failures, each of five runs in a row |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5241 passed, 49 skipped in 424.13s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase10.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme); versionCode 10, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56754357 bytes |
+| Install over v1 | with the emulator in airplane mode: `adb install dist/freefall-phase8.apk`, `adb install -r dist/freefall-phase10.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; versionCode 1 and versionName 0.1, then 10 and 0.2; the app opened on `MainActivity`; then uninstalled |
+
+The two rows of five runs, and a whole run before the one above with the same result, were made
+before three comments were reworded; nothing else changed after them.
+
+**The review of phase 10** ran the checks again on the phase 10 fix and changed three things.
+Each has its test, seen failing on the old behaviour first.
+
+- The first whole run had one failure, `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser`:
+  a real tap missed Stop, which had moved under a changed text. Stop is now above the text
+  ("Stop holds its place" in the phase 10 section).
+  `OverlayTest.rule7_stopHoldsItsPlaceWhateverTheBubbleSays` failed on the old layout, and the
+  voice test then passed five times of five.
+- The next whole run had one failure, `OverlayTest.thePillDoesNotCoverStop`, which then failed
+  alone four times of four: its swipe, sent as Stop came in, went to the launcher under the
+  bubble. Freefall's windows no longer slide ("Device facts": a window that moves and changes
+  size at once); `OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` failed with that line
+  taken out. The pill test now waits 300 ms before it touches the bubble ("Known limits (phase
+  10)": the first moments after Stop comes or goes).
+- A finger whose part was answered late was taken as lifted, and stayed down. The lift is now
+  sent all the same. `ActingTest.rule7_aLateAnswerStillLiftsTheFinger` and
+  `…_aGestureTheSystemNeverAnswersDoesNotHoldUpStop`, which now counts the dispatcher's calls,
+  both failed against the old lift and passed five times each with the new one.
+
+The list of rule tests was built again from the sources (74 names) and compared with the result
+files and with the table below: every one ran and passed, and the table names every one.
 
 The review of phase 9, below, had 119 device tests and pytest 5230 passed; it is kept for the record.
 
@@ -204,7 +232,7 @@ release run; `:core` tests: the `:core:test` run).
 | 4 Password fields never shown | `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks`, `…_aMovingPasswordFieldNeverShows`, `…_anUnreadableTreeGivesNoFrame`, `…_aPictureGoesWhereItsWindowIsOrNowhere`, `…_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`, `…_aSlowLookDoesNotShowAFieldThatLeftAndCameBack`, `…_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen`, `…_aWindowThatSlidesUpForTheKeyboardKeepsItsMask`, `…_passwordFieldsAreMaskedAndNotListed`, `…_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen`, `…_thePasswordFieldOfAMovingWindowNeverShows`; `OverlayTest.rule4_noMarkOverAPasswordField` |
 | 5 The app's own controls are off limits | `SeeingTest.rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames`, `…_ownWindowsAndRectsAreBlackAndNeverTheTarget`, `…_scopeCutsOwnWindowsAndExtraRects`; `OverlayTest.rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack`, `…_ownWindowsAreBlackInFramesAndInNoTable`; `ActingTest.rule5_tapOnOwnWindowIsRefused`, `…_textIsNotTypedIntoOwnEditor`; `VoiceTest.rule5_listeningOpensNoWindowAndTheBubbleStaysOwn`; `AppShellTest.rule5_theAppsScreenIsNeverSeenOrTouched` |
 | 6 Every confirmation gets an answer the user could see | `SessionTest.rule6_aQuestionThatCannotBeShownIsNo`, `…_noAnswerInTimeIsNo`, `…_noGestureRunsWhileAConfirmationIsUp`, `…_stopAnswersAnOpenQuestionWithNo`; `OverlayTest.rule6_aPillThatCannotShowIsNo`; `VoiceTest.rule6_rule3_speechAnswersNoQuestion` |
-| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10); `ActingTest.rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop` (phase 10 fix); `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
+| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10), `…_stopHoldsItsPlaceWhateverTheBubbleSays` and `…_stopComesInAtOnceWithAnimationsOn` (review of phase 10); `ActingTest.rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop` (phase 10 fix), `…_aLateAnswerStillLiftsTheFinger` (review of phase 10); `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
 | 8 Only the brain it started, on loopback | `SessionTest.rule8_aBrainWithoutTheProofGetsNothing`, `…_theSocketIsLoopbackOnly`; `RealBrainTest.rule8_aWrongTokenIsClosedByTheBrain` |
 | 9 API keys | `AppShellTest.rule9_aKeyGivenToTheBrainLandsNowhereElse`, `…_aKeyIsStoredEncryptedAndReadBack`, `…_nothingIsBackedUp`, `…_theAppsScreenSavesAndRemovesAKey` |
 | 10 This app scope | `ActingTest.rule10_keysAndTextGoOnlyToTheTargetsEditor`, `…_tapOnCoverIsRefusedInThisAppScope`; `SeeingTest.rule10_onlyTheTargetsPixelsAndElements` |
@@ -212,7 +240,7 @@ release run; `:core` tests: the `:core:test` run).
 | 14 What Freefall remembers stays in memory and can be cleared (`PLAN-v2.md`; phase 10: the last-task record) | `AppShellTest.rule14_theLastTaskIsInMemoryOnlyAndCanBeCleared` |
 
 `SessionTest` and `RealBrainTest` are `:core` tests; the rest are device tests and passed in the
-phase 10 release run. The first column shortens `PLAN.md`'s wording.
+release run above. The first column shortens `PLAN.md`'s wording.
 
 ## Known limits
 
@@ -687,8 +715,9 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
   apps" permission, and the manifest still asks only for `INTERNET` (phase 8 adds `RECORD_AUDIO`). Every one has
   `FLAG_NOT_TOUCH_MODAL`. Plain framework views, sizes in dp, text in sp, touch targets at least
   48 dp, a content description on everything that takes a tap.
-- **Bubble.** One window holds the bubble (state, step label, latest `say`) and, below it, the Stop
-  button. It starts at the right edge, mid height, and can be dragged. A tap opens the task box.
+- **Bubble.** One window holds the bubble (state, step label, latest `say`) and, above it while a
+  task runs, the Stop button (below it until the review of phase 10: "Stop holds its place").
+  It starts at the right edge, mid height, and can be dragged. A tap opens the task box.
   The hooks only post to the main thread; nothing on the main thread waits for the session.
 - **Task box.** A text field, the mode (Dry-run checked, rule 1), the scope (Whole phone checked),
   Go and Close. Picking Background checks This app and greys out Whole phone (the brain allows
@@ -1275,13 +1304,17 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
   system at once. A finger whose first part is still has no such way and is an error; phase 11's
   `hold mouse` must give it a checked neighbouring pixel.
 - **No wait without end for Stop** (rule 7). Stop waits for the lift, which runs in
-  `NonCancellable`. The lift's waits for the system's answer are bounded by the part's own time
-  plus `GESTURE_CALLBACK_MARGIN_MS` (500 ms); after that the finger is taken as up. A part that is
-  not cancelled waits for its answer as long as it takes, and Stop ends that wait: the answer
-  comes on the app's main thread, which in a full device run was busy for 4.4 s while the fixture
-  started, and with every part bounded a late answer failed one scroll in each of three full
-  runs. `Finger` takes its dispatch call as a parameter (the service's `dispatchGesture` by
-  default), so a test can give one that never answers.
+  `NonCancellable`. The lift waits for the part on its way no longer than that part's own time
+  plus `GESTURE_CALLBACK_MARGIN_MS` (500 ms), then sends the lift whether or not the answer came,
+  and waits for the lift's own answer as long at most (200 + 500 ms). A part without an answer is
+  not taken as lifted (review of phase 10): the answer can be late with the finger still down,
+  and with no lift sent that finger stayed on the screen ("Device facts"). The lift continues
+  the part, so the system plays it after the part, or cancels the touch when it cannot. A part
+  that is not cancelled waits for its answer as long as it takes, and Stop ends that wait: the
+  answer comes on the app's main thread, which in a full device run was busy for 4.4 s while the
+  fixture started, and with every part bounded a late answer failed one scroll in each of three
+  full runs. `Finger` takes its dispatch call as a parameter (the service's `dispatchGesture` by
+  default), so a test can give one that never answers, or one that keeps an answer back.
 - **Drive scroll.** The finger goes down at the model's point and moves `amount × SWIPE_PER_PX`
   plus the touch slop against the scroll, stays still for `SWIPE_STILL_MS` (200 ms) and lifts.
   Nothing is flung: a list moves by the amount and a wheel stops on a value. The move takes 2 ms
@@ -1329,6 +1362,23 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
   error while a task still held Stop. `Overlay.size` now measures a second time at the final
   width. `OverlayTest.rule7_stopKeepsItsSizeUnderALongError` checks it (and failed, 0 px, with the
   second measure taken out).
+- **Stop holds its place** (a v1 fault found in the review of phase 10, rule 7). Stop was the
+  last thing in the bubble's window, under the text, and the window keeps its top, so every
+  change of the text moved Stop: 23 px up when a task began (the "Spoken tasks" line goes), 135 px
+  down under three lines of caption. In one whole run a test's real tap on Stop missed it that
+  way, and the task ran on (`VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser`). Stop is
+  now the first thing in the window, above the text. While it shows it alone sets the window's
+  width (a `LinearLayout` that wraps its content takes its width from the children that do not
+  fill it), and the window keeps its top, so Stop's place does not depend on the text. When Stop
+  comes in, the window goes up by Stop's height and gap (142 px on the emulator) and comes down
+  as far when it goes (`Overlay.raised`), so the bubble itself stays where it was.
+  `OverlayTest.rule7_stopHoldsItsPlaceWhateverTheBubbleSays` checks Stop's place at the right
+  edge and dragged away from it, and the bubble's place at the right edge (it failed on the old
+  layout). The window goes to its new place in one step: `Overlay.params` turns Android's move
+  animation off for every window of Freefall's ("Device facts": a window that moves and changes
+  size at once), and `OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` checks that with
+  animations on (it failed with that line taken out). What is left is under "Known limits": the
+  first moments after Stop comes or goes.
 - **The fixture's `wheel` screen:** two stock `NumberPicker`s (hours 0–23 at 12, minutes 0–59 at
   30) and the read-out "wheel H M".
 
@@ -1376,9 +1426,27 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
 - **The screen's edge** (*not verified*): a scroll or drag the model itself starts at the very
   edge of the screen may be taken by Android's gesture navigation. The client never chooses such a
   start. The test emulator uses gesture navigation, but no edge swipe was tried.
-- **Speeds above those measured in phase 10.** A long stroke moves up to about 1.5 px/ms (a
-  1021 px stroke in 700 ms); phase 10 measured lists exact up to 1.2 px/ms, and the fix measured
-  them exact at 1.46 px/ms. A real phone was not tried.
+- **Fast strokes.** A stroke takes at most 700 ms however long it is, so a long one is fast. On
+  the fixture's list one stroke of 1421 px (2.0 px/ms) still moved it exactly ("Device facts");
+  a stroke the whole height of a screen, and a real phone, were not tried.
+- **Stop near the screen's bottom edge.** Stop holds its place while the window has room below.
+  With the bubble dragged to the bottom edge, a taller text pushes the window up, and Stop with
+  it. A bubble first shown with Stop already in it, and a bubble being dragged at the moment Stop
+  comes in, end up to Stop's height and gap off their old place.
+- **The first moments after Stop comes or goes.** Stop and the bubble share one window, which
+  moves and changes size when Stop comes in above the text. For about 50 ms after that (39 to
+  47 ms measured on the emulator) the system still takes touches at the window's old place: a
+  touch on the text goes down on Stop, and one on the place where Stop now is goes to whatever is
+  under the bubble. A quick tap on the text in that time can therefore stop the task that has
+  just begun (where the tap went down was measured, the rest follows from how a button counts a
+  tap). When Stop goes it is the other way round (38 to 57 ms; by the same reasoning, not
+  tried): a touch on Stop's old place can go down on the text, and a quick tap there opens the
+  task box. Upgrade: Stop in a window of its own that never moves or changes size while it
+  shows; the makeover of phase 13 lays the bubble out again and is the place for it.
+- **Rows scrolled out of view** are in the tree with a place under the list's end ("Device
+  facts"). A scroll aimed there puts the finger down beside the list and moves nothing; the
+  client cannot tell, and reports the scroll as done. Element lines act on the node itself and
+  are not affected.
 - Nothing was tried on a real phone, nor on MagicOS's own wheels.
 - The last-task record is lost when the service stops (the plan's "memory only").
 
@@ -1963,6 +2031,12 @@ in each unless a range is given):
   the wheel unchanged. The test allows one value off (the wheel settles between strokes).
 - **Strokes on the list.** 2000 px at row 4: 2 strokes of about 902 ms (1021 px moves in 700 ms,
   1.46 px/ms), 1 or 2 ms apart; the list moved exactly 2000 px and was there 1 s later.
+- **One long stroke on the list** (review of phase 10, a probe): 1300, 1400 and 1300 px asked at
+  row 9: one stroke of about 902 ms each (1321 and 1421 px moves in 700 ms, 1.9 and 2.0 px/ms);
+  the list moved exactly 1300, 1400 and 1300 px and was there 1 s later.
+- **Rows out of view** (the same probe): the tree read from the fixture's list (y 931 to 1931)
+  also held a row at y 2031 to 2131, under the list's end. A Drive scroll of 1200 and of 1500 px
+  aimed at that row's centre was one completed stroke each and moved the list 0 px.
 - **Almost no room in front.** With the scope's edge 10 px below the point and the finger heading
   down (−300 px, the list at 400): 5 strokes of about 302 ms (the smallest, 41 px each; the room
   ahead is counted in 8 px steps, 8 px here, so each started 33 px above the point), 1 or 2 ms apart; the list moved 100 px. Every stroke ends inside
@@ -1978,10 +2052,17 @@ in each unless a range is given):
   exactly one value, and 1, 2 and 3 pitches both ways are still exact; the list still moves
   exactly 20, 400 and 2000 px.
 - **A gesture the system never answers** (a test dispatcher that takes it and never calls back):
-  Stop during the first part (300 ms) returned after 700 to 702 ms (the part's time plus the 500 ms
-  margin, less the 100 ms already gone); not cancelled, the part was still waiting 1300 ms after
-  it began, and Stop then returned after 0 or 1 ms (the lift's bound had passed, so nothing more
-  was sent).
+  Stop during the first part (300 ms) returned after 1400 to 1402 ms (the part's time plus the
+  500 ms margin, less the 100 ms already gone, then the lift's 200 ms and its margin); not
+  cancelled, the part was still waiting 1300 ms after it began, and Stop then returned after 700
+  or 701 ms (the lift). The dispatcher was called twice each time: the part and its lift. Before
+  the review of phase 10 the lift was not sent (701 ms, one call).
+- **A late answer still lifts the finger** (review of phase 10). A test dispatcher passed each
+  gesture on to the system and kept the first part's answer from the finger. Stop 100 ms into a
+  300 ms part over the fixture's pad returned after 901 to 903 ms; the system answered
+  "completed" for the part and for the lift, and the pad saw the finger come up (`pad: stroke`).
+  With the old lift (no answer in time: the finger taken as up) the system answered once, the pad
+  never saw the finger come up, and the finger stayed down.
 - **A late answer.** In three full release runs with every part's wait bounded (500 ms past its
   time, then 2000 ms twice) one tiny scroll each failed with `bad_command: the system did not finish
   the gesture`. A logged run showed why: the first part was sent while the app's main thread was
@@ -1990,6 +2071,32 @@ in each unless a range is given):
 - **Background:** the scroll action on the wheel moved it by one (12 → 13).
 - **Stop's height** in the bubble: 126 px. Before the phase 10 fix it was laid out at 103 px, and
   at 0 px under an 8-line error while Stop was held; now 126 px in both cases.
+- **Stop's place** (review of phase 10). Under the text, with the bubble at the right edge: (796,
+  1438 – 1048, 1564) while idle with the "Spoken tasks" line, 1415 at the top when a task began,
+  1438 with the step `scroll 540 1200 0 300`, 1573 with three lines of caption added, 1530 with
+  the step `tap 3` and the caption, 1415 without the caption; never sideways. Above the text:
+  (796, 1131 – 1048, 1257) in all of these, and (296, 1131 – 548, 1257) in all of them with the
+  bubble dragged 500 px left.
+- **A window that moves and changes size at once** (review of phase 10). When Stop comes in, the
+  bubble's window goes 97 px right and 142 px up, and from 413 × 190 to 316 × 355 px. Android
+  slides such a window to its new place when animations are on, as on a phone; a move alone, as
+  in a drag, is not animated. Where the system takes touches for the window (`touchableRegion`
+  in `dumpsys input`, read every 8 ms or so), with animations on: the new size at the old place
+  43 ms after Stop came in, then 17 more places, the last at 327 ms. Touches follow the sliding
+  window: a tap on the bubble's text sent up to 80 ms after Stop came in went down on Stop, and
+  one on Stop's place reached neither Stop nor the text (it goes to whatever is under the
+  bubble: with animations off, a test's swipe sent in such a moment opened the launcher's app
+  list); sent 120 ms after, both went where they were aimed. With `setCanPlayMoveAnimation(false)` on the window (`Overlay.params`,
+  so on every window of Freefall's) it is one step, 39 to 47 ms after Stop came in and 38 to
+  57 ms after it went, with animations on or off; a tap on the text sent in the first 20 ms
+  still went down on Stop, and one on Stop's place sent in the first 30 ms still reached
+  neither. A drag by a real finger (400 px in 600 ms) is followed about 50 ms behind (33 px),
+  with or without the flag. The device tests run with animations off (`animationsDisabled =
+  true` in `app/build.gradle.kts`), so they could not see the slide;
+  `OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` turns them on for itself and counts the
+  places: 18 without the flag (it failed), 2 with it. Version 1's window also moved and changed
+  size at once, whenever its width changed at the right edge, so it must have slid in the same
+  way; that was not measured.
 
 ### Commands
 
@@ -2001,8 +2108,12 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 135 tests (phase 10 fix): `ActingTest` 39, `AppShellTest` 25,
-`EmbeddedBrainTest` 4, `OverlayTest` 23, `SeeingTest` 26, `VoiceTest` 18. (Gradle's own last line says 131: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 138 tests (review of phase 10): `ActingTest` 40, `AppShellTest` 25,
+`EmbeddedBrainTest` 4, `OverlayTest` 25, `SeeingTest` 26, `VoiceTest` 18. (Gradle's own last line
+says 140: it counts the two skipped tests twice.) It runs with the system's animations off
+(`animationsDisabled = true` in `app/build.gradle.kts`), and a phone has them on: a test of
+anything an animation could change turns them on for itself, as
+`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of

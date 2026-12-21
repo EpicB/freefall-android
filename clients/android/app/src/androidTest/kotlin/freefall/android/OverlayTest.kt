@@ -1,6 +1,7 @@
 package freefall.android
 
 import android.graphics.Rect
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.View
@@ -458,6 +459,101 @@ class OverlayTest {
         }
     }
 
+    /**
+     * Rule 7: Stop holds its place on the screen while it shows, whatever the bubble says, so a finger on its
+     * way to Stop still lands on it. Found in the phase 10 review: Stop sat under the text, so it went up when a
+     * task began and down under a caption, and a real tap missed it once in a whole run. Now it is above the text,
+     * and the bubble under it keeps its own place as Stop comes and goes.
+     */
+    @Test fun rule7_stopHoldsItsPlaceWhateverTheBubbleSays() {
+        val d = s.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        /** The bubble's top right corner: its text wraps under Stop, so its other sides do change. */
+        fun corner() = onScreen(ov.bubble.info).let { it.right to it.top }
+        val before = waitFor("the bubble at the right edge", 5_000) {
+            corner().takeIf { main { !ov.bubble.root.isLayoutRequested } && onScreen(ov.bubble.root).right == d.right }
+        }
+        val release = runBlocking { ov.claimStop() }!!
+        try {
+            waitFor("Stop", 5_000) { stopShown().takeIf { it } }
+            /** Stop's place once the bubble shows these three lines and is laid out. */
+            fun stopAfter(title: String, step: String, caption: String, change: () -> Unit): Rect {
+                change()
+                waitFor("the bubble saying $title, $step, $caption", 5_000) {
+                    main { ov.bubble.let { b -> "${b.title.text}" == title && "${b.step.text}".startsWith(step) && "${b.caption.text}" == caption && !b.root.isLayoutRequested } }.takeIf { it }
+                }
+                Thread.sleep(300) // the window's own move, after the views are laid out
+                return onScreen(ov.bubble.stop)
+            }
+            val long = "Opening the clock, then the alarm tab, then the list of alarms, to see which ones are already set for the morning."
+            val hint = "Spoken tasks: " // the idle line that names the mode of a spoken task (phase 10)
+            // At the right edge, where the window's left side moves, and dragged away from it, where its right side does.
+            for (where in listOf("at the right edge", "away from the edge")) {
+                if (where == "away from the edge") {
+                    drag(-500f, 0f)
+                    waitFor("the bubble away from the edge", 5_000) { onScreen(ov.bubble.root).takeIf { it.right < d.right - 100 } }
+                }
+                val idle = stopAfter("Idle", hint, "") { ov.say(""); ov.label("Listening", null) }
+                if (where == "at the right edge") {
+                    assertEquals("the bubble moved when Stop came in above it", before, corner())
+                    assertTrue("Stop at $idle is not above the bubble at $before", idle.bottom <= before.second)
+                }
+                val seen = listOf(
+                    "a task began" to stopAfter("Thinking", "", "") { ov.label("Thinking", null) },
+                    "a long step showed" to stopAfter("Working", "scroll 540 1200 0 300", "") { ov.label("Working", "scroll 540 1200 0 300") },
+                    "three lines were said" to stopAfter("Working", "scroll 540 1200 0 300", long) { ov.say(long) },
+                    "the step got short" to stopAfter("Working", "tap 3", long) { ov.label("Working", "tap 3") },
+                    "the words went" to stopAfter("Working", "tap 3", "") { ov.say("") },
+                    "it was idle again" to stopAfter("Idle", hint, "") { ov.label("Listening", null) },
+                )
+                Log.i(TAG, "verify: $where, Stop at $idle while idle, then $seen")
+                for ((what, at) in seen) assertEquals("$where, Stop moved when $what", idle, at)
+            }
+        } finally {
+            release()
+            ov.say(""); ov.label("Listening", null)
+            // Back where the other tests expect it: the right edge.
+            drag(5000f, 0f)
+            waitFor("the bubble back", 5_000) { onScreen(ov.bubble.root).takeIf { it.right == d.right } }
+        }
+        waitFor("the bubble where it was before Stop came, with Stop gone", 5_000) { (corner() == before && !stopShown()).takeIf { it } }
+    }
+
+    /**
+     * Rule 7: Stop is at its place in one step, also with the system's animations on. Android slides a window that
+     * moves and changes size at once, and touches follow the sliding window: the slide took 0.3 s, and in its first
+     * 0.1 s a touch on the bubble's text reached Stop, and one on Stop's place the app underneath (review of phase
+     * 10). The other tests cannot see this: they run with animations off.
+     */
+    @Test fun rule7_stopComesInAtOnceWithAnimationsOn() {
+        val pid = android.os.Process.myPid()
+        /** Where the system takes touches for our windows now. */
+        fun touchable() = shell("dumpsys input").lineSequence()
+            .filter { it.contains("ownerPid=$pid,") && !it.contains("NOT_TOUCHABLE") }
+            .mapNotNull { Regex("touchableRegion=(.*?), ownerPid").find(it)?.groupValues?.get(1) }.joinToString()
+        val scale = "global window_animation_scale"
+        val was = shell("settings get $scale").trim()
+        shell("settings put $scale 1")
+        try {
+            Thread.sleep(300)
+            val idle = touchable()
+            assertTrue("the bubble's window is not in the system's list: '$idle'", idle.startsWith("["))
+            val seen = linkedSetOf(idle)
+            val release = runBlocking { ov.claimStop() }!!
+            try {
+                val until = SystemClock.uptimeMillis() + 600
+                while (SystemClock.uptimeMillis() < until) seen += touchable()
+            } finally {
+                release()
+            }
+            Log.i(TAG, "verify: with animations on, the bubble's window took touches at $seen as Stop came in")
+            // A slide is some twenty places; one frame between the old place and the new is allowed.
+            assertTrue("the window slid to its place: $seen", seen.size in 2..3)
+        } finally {
+            shell(if (was == "null") "settings delete $scale" else "settings put $scale $was")
+            Thread.sleep(300)
+        }
+    }
+
     /** Rule 7: no acting mode without Stop on screen; Dry-run still runs. */
     @Test fun rule7_actingModesAreRefusedWhenStopCannotShow() {
         default()
@@ -530,6 +626,10 @@ class OverlayTest {
         val release = runBlocking { ov.claimStop() }!!
         try {
             waitFor("Stop", 5_000) { stopShown().takeIf { it } }
+            // Stop came in above the bubble and the window went up by as much. For some 50 ms after that (39 to 47
+            // measured) the system still takes touches at the window's old place, and a swipe sent at once misses
+            // the text (README, "Known limits"). This test is about the pill, not about that moment.
+            Thread.sleep(300)
             val at = onScreen(ov.bubble.info)
             shell("input swipe ${at.centerX()} ${at.centerY()} ${at.centerX()} ${at.height()} 600")
             waitFor("the bubble at the top", 5_000) { onScreen(ov.bubble.root).takeIf { it.top < at.top / 2 } }

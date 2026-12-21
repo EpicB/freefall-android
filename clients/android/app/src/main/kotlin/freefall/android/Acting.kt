@@ -399,8 +399,11 @@ private const val REFUSED = "bad_command: the system refused the gesture"
  * right after the move, and lists flung), and a part continuing such a part is cancelled. That pixel
  * lies on the path the caller's guard already checked.
  *
- * Stop waits for [lift], so the lift's waits for the system are bounded (rule 7): a part whose end is not
- * reported [Tuning.GESTURE_CALLBACK_MARGIN_MS] after its own time is taken as ended, the finger as up.
+ * Stop waits for [lift], so the lift's waits for the system are bounded (rule 7): for the part on its way
+ * no longer than that part's own time and [Tuning.GESTURE_CALLBACK_MARGIN_MS], then for the lift's own
+ * answer as long at most. A part whose answer has not come by then is not taken as lifted: the answer can
+ * be late with the finger still down, so the lift goes out all the same. It continues that part, so the
+ * system plays it after the part, or cancels the touch when it cannot; either way the finger comes up.
  * A part not cancelled waits for its answer as long as it takes, which Stop can end: the answer comes on
  * the main thread, which was once seen busy 4.4 s while an app started, and a late answer is not a failure.
  * `dispatch` sends the gesture; a test can give one that never answers.
@@ -450,10 +453,11 @@ internal class Finger(
 
     /** Lifts a finger that is down: a still last part where it is, after the part still on its way. Never cancelled, never without end. */
     suspend fun lift() = withContext(NonCancellable) {
-        // A new gesture would cancel the part on its way, so wait for it, but not past its own time and the margin.
+        // The part on its way first, but not past its own time and the margin.
         flight?.let { f ->
             val ended = withTimeoutOrNull((flightBy - SystemClock.uptimeMillis()).coerceAtLeast(0)) { f.await() }
-            if (ended != true) stroke = null // cancelled by the system, or no answer: the finger is up, or nothing more can be done
+            if (ended == false) stroke = null // cancelled by the system: the finger is up
+            // No answer in time: the finger may still be down (a late answer), so the lift goes out all the same.
         }
         val s = stroke ?: return@withContext
         stroke = null
@@ -491,7 +495,7 @@ internal class Finger(
         when (if (bounded) withTimeoutOrNull(ms + Tuning.GESTURE_CALLBACK_MARGIN_MS) { done.await() } else done.await()) {
             true -> {}
             false -> { stroke = null; throw UserInterrupted() }
-            null -> { flight = null; stroke = null } // no answer in time: taken as ended, the finger as up
+            null -> { flight = null; stroke = null } // the lift's own answer did not come in time: nothing more can be done
         }
     }
 }

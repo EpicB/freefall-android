@@ -335,10 +335,12 @@ class ActingTest {
 
     /**
      * Rule 7: Stop waits for a gesture's lift, so the lift never waits without end. A dispatcher that
-     * takes the gesture and never answers: cancelling returns within the parts' time and the margins.
+     * takes the gesture and never answers: cancelling returns within the parts' time and the margins,
+     * and the lift is sent all the same (the finger may still be down).
      */
     @Test fun rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop() = withScope { scope ->
-        val silent: (android.accessibilityservice.GestureDescription, android.accessibilityservice.AccessibilityService.GestureResultCallback) -> Boolean = { _, _ -> true }
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val silent: (android.accessibilityservice.GestureDescription, android.accessibilityservice.AccessibilityService.GestureResultCallback) -> Boolean = { _, _ -> sent.incrementAndGet(); true }
         val bound = 300 + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS + 500
         // Cancelled while the first part is out.
         val job = scope.launch { Finger(s, 500.0, 1000.0, silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
@@ -349,6 +351,7 @@ class ActingTest {
         val took = android.os.SystemClock.uptimeMillis() - t0
         Log.i(TAG, "verify: Stop during a gesture never answered returned after $took ms (bound $bound)")
         assertTrue("Stop waited $took ms", ended && took <= bound)
+        assertEquals("the part and its lift went out", 2, sent.get())
         // Not cancelled: a late answer is not a failure, so the part waits for it; Stop still ends that wait.
         val job2 = scope.launch { Finger(s, 500.0, 1000.0, silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
         Thread.sleep(300 + Tuning.GESTURE_CALLBACK_MARGIN_MS + 500)
@@ -360,6 +363,37 @@ class ActingTest {
         Log.i(TAG, "verify: a part never answered, not cancelled: still waiting $waiting; Stop then returned after $took2 ms")
         assertTrue("the part stopped waiting without Stop", waiting)
         assertTrue("Stop waited $took2 ms", ended2 && took2 <= bound)
+        assertEquals("the second part and its lift went out", 4, sent.get())
+    }
+
+    /**
+     * Rule 7: a finger that is down comes up when the task stops, also when the system's answer for the part
+     * on its way is late (it comes on the main thread, seen busy for seconds). The part's answer is kept from
+     * the finger here; the pad must still see the finger come up, and the system must report the part and the
+     * lift as completed. Found in the phase 10 review: such a finger was taken as up and stayed down.
+     */
+    @Test fun rule7_aLateAnswerStillLiftsTheFinger() = withScope { scope ->
+        play()
+        val p = node { it.label == "pad" }
+        val answers = Collections.synchronizedList(mutableListOf<Boolean>())
+        var first = true
+        val late: (android.accessibilityservice.GestureDescription, android.accessibilityservice.AccessibilityService.GestureResultCallback) -> Boolean = { g, cb ->
+            val kept = first; first = false
+            s.dispatchGesture(g, object : android.accessibilityservice.AccessibilityService.GestureResultCallback() {
+                override fun onCompleted(d: android.accessibilityservice.GestureDescription?) { answers += true; if (!kept) cb.onCompleted(d) }
+                override fun onCancelled(d: android.accessibilityservice.GestureDescription?) { answers += false; if (!kept) cb.onCancelled(d) }
+            }, null)
+        }
+        val job = scope.launch { Finger(s, p.cx() - 150, p.cy(), late).use { to(p.cx() + 150, p.cy(), 300, more = true) } }
+        Thread.sleep(100)
+        val t0 = android.os.SystemClock.uptimeMillis()
+        job.cancel()
+        val ended = runBlocking { withTimeoutOrNull(5_000) { job.join() } } != null
+        val took = android.os.SystemClock.uptimeMillis() - t0
+        Log.i(TAG, "verify: Stop during a part whose answer is late returned after $took ms; the system answered $answers")
+        assertTrue("Stop waited $took ms", ended && took <= 300 + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS + 500)
+        saw("pad: stroke") // the pad says this when a finger that moved comes up, not when the touch is cancelled
+        assertEquals("the system's answers for the part and the lift", listOf(true, true), answers.toList())
     }
 
     @Test fun backgroundScrollMovesTheWheelByOne() {
