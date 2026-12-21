@@ -1,6 +1,15 @@
 # Freefall for Android
 
-The Android client. The plan it follows is `PLAN.md`.
+Freefall's agent on an Android phone: you give a task in words (typed in a floating bubble, or
+spoken), and a model from a company you choose looks at the screen and shows, or takes, each step.
+The brain runs inside the app; an accessibility service reads the screen and acts. Android 14 or newer.
+
+The APK is `clients/android/app/build/outputs/apk/release/app-release.apk` once built (see Build).
+It holds both ABIs (`arm64-v8a` for phones, `x86_64` for the emulator), is not debuggable, and is
+signed with the debug key of the machine that built it. The plan it follows is `PLAN.md`.
+
+This first part is for someone with the APK and a phone. The rest of the file, from "`:core`
+(phase 3)" on, is the record of each phase.
 
 ## Build
 
@@ -8,16 +17,217 @@ Gradle commands run here, in `clients/android/`, with JetBrains Runtime 21 (the 
 
 ```bash
 export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr
-./gradlew :core:test :app:assembleDebug :app:assembleRelease :fixture:assembleDebug
+./gradlew clean :app:assembleRelease          # the APK that ships
+./gradlew :core:test :app:assembleDebug :fixture:assembleDebug
 ```
 
-`local.properties` (not committed) holds `sdk.dir`. The release APK is
-`app/build/outputs/apk/release/app-release.apk`, signed with this machine's debug key.
+`local.properties` (not committed) holds `sdk.dir`. The build needs the repository's `.venv` (see
+`PLAN.md`, "This machine": Chaquopy uses it as its build Python), and the first build downloads the
+Python wheels from PyPI and chaquo.com. The release APK is signed with this machine's debug key
+("Where this machine differs from PLAN.md" says which file that is here).
+
+## Install
+
+**Way 1, with a cable (the tested way).** Turn on USB debugging in the phone's developer options,
+connect it, then from `clients/android/`:
+
+```bash
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+`-r` keeps the app's settings and saved key when it replaces an older install. Android does not
+mark an app installed this way as restricted, so its accessibility service can be switched on
+straight away (seen on the emulator).
+
+**Way 2, from the file (*unverified* here; what is known comes from the user's own phone).** Copy
+`app-release.apk` to the phone and open it in a file manager. Android asks whether that app may
+install unknown apps: allow it, for this install. Then:
+
+- Google Play Protect stopped the first install from the file (told by the user): the APK is not
+  from Play and is signed with a debug key, so Play Protect does not know it. Install only an APK
+  you built yourself or got from someone you trust, and allow only this one app; leave Play
+  Protect on.
+- An app installed from a file is restricted (Android 13 and later): its accessibility service
+  is greyed out until you open Settings, Apps, Freefall, the three-dot menu at the top right, and
+  choose **Allow restricted settings**. Freefall's screen says the same under "Accessibility
+  service". The wording of that menu on a real phone was not seen here.
+- When the service was switched on, Android warned that access to this permission "can put your
+  financial info at risk" (told by the user). It is Android's warning for any accessibility
+  service that can read and control the screen, which this one does while a task runs.
+
+## Set-up
+
+1. **The first screen.** Open Freefall. It says what the app does, what its accessibility service
+   does (reads the screen and the text of apps; sends them to the provider you pick, and only
+   while a task you gave runs; taps and types in Background and Drive), and what the microphone
+   is used for. **Agree** opens the rest of the app; **Not now** closes it. Nothing else opens,
+   and no bubble shows, until Agree.
+2. **The service.** Under "Accessibility service", press **Open accessibility settings**, pick
+   Freefall in the list, switch it on and confirm. (Installed from the file: allow restricted
+   settings first, see Install.) Back in Freefall the status line says the service is on, and the
+   bubble shows at the right edge of the screen.
+3. **The provider and key.** Under "Models", pick the provider (OpenRouter, OpenAI, Anthropic,
+   Gemini, DeepSeek or Vercel AI Gateway), paste its API key and save it. The key is stored
+   encrypted with a key in the Android Keystore, is never shown again (Replace and Remove stay),
+   and goes only to that provider, while a task runs. A model name is optional ("The provider's
+   default model."), except for Vercel AI Gateway, which has no default.
+4. **The task box's defaults.** Under "The task box", the mode and scope the box starts with:
+   Dry-run and Whole phone unless you change them.
+5. **Drive (optional).** Under "Drive", the switch **Let Drive touch the screen for me**, off by
+   default. Without it a Drive task is refused.
+6. **Voice (optional).** Under "Voice", **Allow the microphone**. The section says whether the
+   phone has on-device speech recognition (without it voice is off). **Speak replies** is off by
+   default; it turns itself back off when the phone has no installed voice that works offline.
+
+## Giving a task
+
+- **Where.** Go to the home screen or the app you want help with, then tap the bubble. Never give
+  a task over Freefall's own screen: it is black and untouchable to the model, so the app refuses
+  the task at once and says where to go ("The capture fix").
+- **The box.** Write the task, pick a mode and a scope, press **Go**.
+  - **Dry-run** (the default) marks where it would tap and does nothing.
+  - **Guide** points and talks (a labelled dot for about 6 s) and does nothing.
+  - **Background** acts inside one app through accessibility actions, without touching the screen.
+    It always uses the This app scope.
+  - **Drive** taps, swipes and types anywhere, as the model decides. It needs the Drive switch.
+  - **Whole phone** (the default) lets the model see every app on screen; **This app** binds the
+    task to the app in front when the task is given, and nothing else reaches the model.
+- **Consent.** Before the first picture goes to a company, a question names it. **Allow** (a tap
+  in its first half second is not counted), **Cancel**, Back, Stop, or no answer within 60 s is
+  no. The answer is remembered; a company not named before is asked about again.
+- **Stop.** While a task runs, a red **Stop** shows under the bubble. It, or **Volume Down twice**
+  within a second, ends the task at once; it also answers an open question or pill with no.
+- **The confirmation pill.** Before a step the brain counts as risky, a pill shows what it would do,
+  a countdown, **Allow** and **Cancel**. No answer in time is Cancel; the model cannot press it.
+- **Voice.** Hold the bubble (about 0.4 s, or your own touch-and-hold delay when longer), say the
+  task, let go. The words show in the bubble and start a task with the box's default mode and
+  scope. While a task runs, what you say goes to that task: "stop" stops it. A hold does nothing
+  while the box, the consent question or the pill is up.
+- **The bubble** shows the state (Idle, Listening, Thinking, Working, Paused, Done, Error), the step and the
+  model's latest words; an error is shown whole. Drag it anywhere.
+
+## The user's test with a real model
+
+The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone. With your own key
+(it costs a little money), the release build installed and set up as above, in this order:
+
+1. **Dry-run.** From the home screen, with Dry-run and Whole phone, give "open Settings and turn on
+   dark mode". The consent question comes first and names your provider alone ("The safety checker" says
+   why no other company is named). Then dots with labels mark where it would
+   tap (each for about 1.2 s); the task ends Done and nothing on the phone has changed. On the
+   emulator with DeepSeek the first answer came after about 1 s.
+2. **Guide (optional).** On the first page of Settings, with Guide: "Where do I change the
+   wallpaper". A labelled dot lies on the right row for about 6 s.
+3. **Drive.** Turn on the Drive switch. From the home screen, with Drive and Whole phone: "open
+   Settings and turn on dark mode". It must complete: dark mode on, the task Done (about 27 s on
+   the emulator).
+4. **The confirmation pill.** Give a task whose last step cannot be taken back, in an app where
+   nothing is lost if it happens, for example in a notes app with Background: "delete the first
+   note". Before that step the pill shows the step, a countdown, Allow and Cancel. Press Cancel, or
+   let it run out: the step is not taken. (On the emulator a pill came for `press return` in a
+   Background search.)
+5. **Stop.** Turn dark mode off by hand, give the Drive task of step 3 again, and press Stop after a
+   few seconds: the bubble shows Paused and no step follows. Then the same with Volume Down pressed
+   twice quickly (the phone's own keys were never tried; "Known limits").
+6. **Voice.** Under Voice, press "Allow the microphone" and allow it: the line says "The
+   microphone is allowed." and the button goes. Over another app, hold the bubble, say a short
+   task, let go: `Listening` while held, then your words in the bubble, then the task in the box's
+   default mode. Give a Background task and, while it runs, hold the bubble and say "stop": Paused,
+   and no further step. Turn on "Speak replies" (if it turns itself off, note its sentence), give a
+   task, and check that its lines are spoken and that Stop silences them at once. Turn on airplane
+   mode and say a task again: the words must still come (on-device only; the task itself then
+   fails for want of a network).
+7. **What to note.** For each step: what the bubble said, the phone, its Android version. If a
+   task says "No picture of the screen: …", or a hold says "Listening failed (Android's speech
+   error N)." or error 9 with the microphone allowed, note it whole; with a cable,
+   `adb logcat -s Freefall` has every look's times (`look <ms> ms …`) and why a look gave no
+   frame, and `adb shell dumpsys activity processes freefall.android` the line with `Capability`
+   (the voice section's "Manual steps on a real phone" says why).
+
+## The checks
+
+Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
+final state of phase 9 (21 Dec 2026). The device suite runs against the release build, as `PLAN.md`
+asks; it installs both fixture apps first.
+
+| Check | Command | Result |
+|---|---|---|
+| Clean release build | `./gradlew clean :app:assembleRelease` | BUILD SUCCESSFUL in 14s |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5230 passed, 49 skipped in 426.86s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 15s; 42 tests, 0 failures |
+| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 121 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 5m 39s; result XML 119 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
+| Device suite, debug | `./gradlew :app:connectedAndroidTest` | "Finished 121 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 5m 40s; 119 tests, 0 failures, 0 errors, the same 2 skipped |
+| The APK | `apksigner verify --print-certs`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2); only `INTERNET` and `RECORD_AUDIO`; not debuggable; details under "Hand-over (phase 9)" in Device facts |
+| Install and start | `adb install -r app/build/outputs/apk/release/app-release.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success"; the app opened on its first-start explanation (Agree / Not now); then uninstalled |
+
+**Rules → named tests.** Each of the eleven rules under "Rules that must hold" in `PLAN.md` has
+tests named after it (`ruleN_…`), and each of them ran and passed in the runs above (device tests:
+the release run and the debug run; `:core` tests: the `:core:test` run).
+
+| Rule | Tests |
+|---|---|
+| 1 Dry-run is the default | `SessionTest.rule1_dryRunIsTheDefaultAndPostsNothing`, `OverlayTest.rule1_theBoxDefaultsToDryRunAndWholePhone`, `AppShellTest.rule1_theBoxStartsWithTheStoredDefaults`, `VoiceTest.rule1_aSpokenTaskUsesTheStoredDefaultDryRun` |
+| 2 Guide never acts | `SessionTest.rule2_guideNeverActsButShows` |
+| 3 Nothing captured or sent before consent | `SessionTest.rule3_aThrowingConsentQuestionIsNo`, `…_consentNamesEveryServiceTheBrainReports`, `…_noFrameWhileAskedAndANewNameIsMarkedNew`, `…_nothingIsCapturedBeforeConsent`, `…_recipientNamesFollowTheReference`; `AppShellTest.rule3_anAllowAsTheQuestionAppearsIsNotCounted`, `…_aTaskAsksOnceAndRemembers`, `…_cancelBackNoAnswerAndStopAreNo`, `…_theQuestionNamesEveryCompanyAndNothingGoesBeforeAYes`, `…_theQuestionNamesOnlyTheChosenProvider`; `SeeingTest.rule3_noScreenshotUnlessAsked`; `VoiceTest.rule3_aSpokenTaskAsksBeforeAnyFrame`, `…rule6_rule3_speechAnswersNoQuestion` |
+| 4 Password fields never shown | `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks`, `…_aMovingPasswordFieldNeverShows`, `…_anUnreadableTreeGivesNoFrame`, `…_aPictureGoesWhereItsWindowIsOrNowhere`, `…_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`, `…_aSlowLookDoesNotShowAFieldThatLeftAndCameBack`, `…_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen`, `…_aWindowThatSlidesUpForTheKeyboardKeepsItsMask`, `…_passwordFieldsAreMaskedAndNotListed`, `…_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen`, `…_thePasswordFieldOfAMovingWindowNeverShows`; `OverlayTest.rule4_noMarkOverAPasswordField` |
+| 5 The app's own controls are off limits | `SeeingTest.rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames`, `…_ownWindowsAndRectsAreBlackAndNeverTheTarget`, `…_scopeCutsOwnWindowsAndExtraRects`; `OverlayTest.rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack`, `…_ownWindowsAreBlackInFramesAndInNoTable`; `ActingTest.rule5_tapOnOwnWindowIsRefused`, `…_textIsNotTypedIntoOwnEditor`; `VoiceTest.rule5_listeningOpensNoWindowAndTheBubbleStaysOwn`; `AppShellTest.rule5_theAppsScreenIsNeverSeenOrTouched` |
+| 6 Every confirmation gets an answer the user could see | `SessionTest.rule6_aQuestionThatCannotBeShownIsNo`, `…_noAnswerInTimeIsNo`, `…_noGestureRunsWhileAConfirmationIsUp`, `…_stopAnswersAnOpenQuestionWithNo`; `OverlayTest.rule6_aPillThatCannotShowIsNo`; `VoiceTest.rule6_rule3_speechAnswersNoQuestion` |
+| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`; `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
+| 8 Only the brain it started, on loopback | `SessionTest.rule8_aBrainWithoutTheProofGetsNothing`, `…_theSocketIsLoopbackOnly`; `RealBrainTest.rule8_aWrongTokenIsClosedByTheBrain` |
+| 9 API keys | `AppShellTest.rule9_aKeyGivenToTheBrainLandsNowhereElse`, `…_aKeyIsStoredEncryptedAndReadBack`, `…_nothingIsBackedUp`, `…_theAppsScreenSavesAndRemovesAKey` |
+| 10 This app scope | `ActingTest.rule10_keysAndTextGoOnlyToTheTargetsEditor`, `…_tapOnCoverIsRefusedInThisAppScope`; `SeeingTest.rule10_onlyTheTargetsPixelsAndElements` |
+| 11 Nothing while locked or screen off | `ActingTest.rule11_lockedGivesNoFrameAndNoAction`, `…_screenOffGivesNoFrameAndNoAction`; `VoiceTest.rule11_noListeningWhileLocked`, `…_noListeningWithTheScreenOff` |
+
+`SessionTest` and `RealBrainTest` are `:core` tests; the rest are device tests and passed in both
+device runs. The first column shortens `PLAN.md`'s wording.
+
+## Known limits
+
+- **Signing.** The APK is signed with the building machine's debug key: another machine's build
+  cannot update it, and it is not for giving to other people ("Decisions" and "Not in this plan"
+  in `PLAN.md`; `app/build.gradle.kts`).
+- **Nothing but what the user reported has been seen on a real phone** (see the next section).
+- **Capture timings were tuned on the emulator** (`Tuning.kt`): a phone that reads the screen
+  slowly sends few frames or none, and says so ("Known limits" under "Seeing" in "Device facts";
+  "The capture fix").
+- **Real speech has never been heard by the app**: the emulator runs without audio ("Known limits
+  (phase 8)").
+- **16 KB memory pages.** `libfreetype.so` in the arm64 wheels is aligned to 4 KB pages; on a phone
+  with 16 KB pages it would not load. The brain does not use it ("Native library page alignment").
+- **Python wheels are pinned by version, not by hash** (`app/build.gradle.kts`, `pip { install("…==…") }`):
+  a rebuilt wheel at the same version on PyPI or chaquo.com would be taken as it is.
+- **The Gradle task that copies the brain** (`syncBrain`) is hooked to Chaquopy's tasks by their
+  names (`merge…PythonSources`, `app/build.gradle.kts`): a Chaquopy release that renames them
+  would package an empty or stale brain.
+- **Two upstream tests measure wall-clock time** and can fail on a busy machine; the brain-check
+  script gives them a second try ("Upstream baseline").
+- The per-phase limits are listed in each phase's "Known limits": stored consent cannot be seen or
+  withdrawn yet, a key or model is not checked until a task runs (phase 7); the pill's two places
+  and the turned display (phase 6); a window that cannot be read stops every frame, and a task
+  that goes on is not told why it stopped seeing ("The capture fix").
+
+## Never verified on a real phone
+
+Everything above ran on the emulator (`emulator-5584`, Android 16, x86_64). Told by the user from
+their own phone, not seen here: the install from the file and Play Protect's stop, the
+accessibility warning, and the first task's answer quoted under "The capture fix" (whose cause
+there is not confirmed). Not verified at all:
+
+- the restricted-settings step and its wording (way 2 of Install);
+- the screen's timings on a phone (looks, frames, the 400 ms and 2500 ms limits);
+- the phone's own volume keys for Stop (tested with a virtual keyboard);
+- a real touch that interrupts a Drive gesture (the nack path; "Acting" in "Device facts");
+- the microphone, on-device recognition and spoken replies with real sound;
+- the arm64 build itself: every automated run used the x86_64 libraries;
+- the manual steps above, with any model.
+
+The rest of this file is the record of each phase, in order: what was built, how it works, where it
+differs from `PLAN.md`, its known limits, and the breaks that showed its tests catch a fault.
 
 ## `:core` (phase 3)
 
 Plain Kotlin, no Android: the protocol and the session logic. `./gradlew :core:test` runs on the PC
-in about 10 s (41 tests). It needs the repo venv (`.venv/bin/python` at the repo root; Gradle passes
+in about 15 s (42 tests). It needs the repo venv (`.venv/bin/python` at the repo root; Gradle passes
 it as `FREEFALL_PYTHON`); without it the tests fail, they never skip.
 
 - `Protocol.kt`: wire types, envelope, `>BdI` media header, owner proof (HMAC-SHA256).
@@ -419,7 +629,7 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
 ### How it works
 
 - **Windows.** All are `TYPE_ACCESSIBILITY_OVERLAY`, added by the service: no "display over other
-  apps" permission, and the manifest still asks only for `INTERNET`. Every one has
+  apps" permission, and the manifest still asks only for `INTERNET` (phase 8 adds `RECORD_AUDIO`). Every one has
   `FLAG_NOT_TOUCH_MODAL`. Plain framework views, sizes in dp, text in sp, touch targets at least
   48 dp, a content description on everything that takes a tap.
 - **Bubble.** One window holds the bubble (state, step label, latest `say`) and, below it, the Stop
@@ -990,7 +1200,7 @@ put back.
 
 ## Brain checks
 
-`./brain-checks.sh` runs the three commands under "The brain checks" in `PLAN.md` (about 12 minutes)
+`./brain-checks.sh` runs the three commands under "The brain checks" in `PLAN.md` (about 13 minutes)
 and prints their totals. `./brain-checks.sh run <command>` runs one command the same way, from the
 repo root, for a quick look at part of a suite:
 
@@ -1072,7 +1282,8 @@ more try and says so in its summary. A failure on both tries is a real one.
   asked for (see "Commands").
 - **Pillow 11.** The brain's Python suite with Pillow 11.0.0 in place of 13.0.0: 5221 passed,
   49 skipped, the same as with 13.
-- **Merged manifest.** Its only permission is `android.permission.INTERNET`. androidx.core adds a
+- **Merged manifest.** Its only permission was `android.permission.INTERNET`; phase 8 adds
+  `android.permission.RECORD_AUDIO`, and no library adds any (checked in phase 9 with `aapt2`). androidx.core adds a
   `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` pair, which it uses on Android 12 and older only; the
   manifest removes it. Two AndroidX components stay: `androidx.startup.InitializationProvider`
   (not exported) and `androidx.profileinstaller.ProfileInstallReceiver` (exported, open only to
@@ -1441,6 +1652,57 @@ install of the APK file at first; Android warned "access to this permission can 
 financial info at risk"; the first task got the answer quoted under "The capture fix", in the
 bubble, so the service was on.
 
+### Hand-over (phase 9, emulator-5584, Android 16)
+
+**What the brain leaves on disk.** The brain's home is the app's files folder, so its
+`~/.freefall` is `files/.freefall` in the app's data directory. Read in `src/freefall`, the brain
+can write there: session logs (`runs/*.jsonl`, with typed text, only when `log_sessions` is on,
+which it is not by default), the acting lock (`acting.lock`, empty), per-app notes
+(`app-notes.json`, written only by the `freefall notes` command, which the app never runs; the
+brain only reads them), the model catalogue (`catalog/`, only from `cli.py`), downloaded speech
+models (`models/`, only with local speech-to-text, which `android_brain.start` turns off) and the
+MCP control file (`control-*.json`, only from `freefall.server.serve`, which the app does not use:
+`android_brain` opens no control socket), and `chatgpt-workdir/` (only for the `chatgpt:`
+provider, which the app does not offer). The task list (`TaskStore`) of a served session is
+in memory. The brain also reads a config file (`~/.config/freefall/config.toml`, or
+`freefall.toml` in its working folder) and `FREEFALL_*` variables; the app writes no such file and
+sets no such variable, so `log_sessions` keeps its default, off, and `android_brain.py` overrides
+nothing but `stt`.
+
+`AppShellTest.theBrainKeepsNoScreenOrTextOnDisk` runs a scripted Background task end to end with
+the app's own configuration (no `data_dir`), stops the brain, then walks the whole data directory
+from inside the app's process. It fails if a file written since the task began holds a JPEG or
+PNG signature (raw or base64), the task's text or the typed text, and it logs every file written
+since the task began, path and size, with the tag `Freefall`. This replaces PLAN.md's `run-as`
+listing, and it runs on the release build too. Run alone (debug build) it listed:
+
+```
+/data/user/0/freefall.android/shared_prefs/settings.xml 146 bytes
+/data/user/0/freefall.android/files/.freefall/acting.lock 0 bytes
+```
+
+In the full suite, release and debug, it listed `settings.xml` (146 bytes) alone: `acting.lock`
+was already there from an earlier test and its time did not change. `settings.xml` is the app's
+own preferences (its choices and the remembered consent); `acting.lock` is the brain's empty lock
+file for Background and Drive. Nothing was switched off: nothing that records screens
+or text is on. As a check of the check, `log_sessions` turned on in the test's configuration
+made it fail on `files/.freefall/runs/s_….jsonl` (876 bytes); the test was then put back.
+
+**The APK** (21 Dec 2026, after `./gradlew clean :app:assembleRelease`; unchanged after both
+device runs), read with build-tools 36.1.0:
+
+- `app/build/outputs/apk/release/app-release.apk`, 56,737,973 bytes, SHA-256
+  `ad7bc73376530d3c870c336d930f6ad6d37eafec16e430e64ee5149197b1c221`.
+- `apksigner verify --print-certs -v`: verifies, scheme v2 only (v1, v3, v3.1, v4 false), one
+  signer, RSA 2048, certificate SHA-256
+  `2566eb9b5e08d143d997a894f9b966cf1133d7eb6873e9d2444e968e01368a24`: the debug key in
+  `~/.config/.android/debug.keystore` (this machine sets `XDG_CONFIG_HOME`), not the one in
+  `~/.android/`.
+- `aapt2 dump badging`: package `freefall.android`, versionCode 1, versionName 0.1, minSdk 34,
+  targetSdk 36, compileSdk 36, native code `arm64-v8a` and `x86_64`, no `application-debuggable`
+  line, one accessibility service, implied feature `android.hardware.microphone`.
+- Permissions: `android.permission.INTERNET` and `android.permission.RECORD_AUDIO`, nothing else.
+
 ### Commands
 
 ```bash
@@ -1451,8 +1713,8 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 118 tests and takes about 5.5 min: `ActingTest` 28, `AppShellTest` 22,
-`EmbeddedBrainTest` 4, `OverlayTest` 22, `SeeingTest` 26, `VoiceTest` 16. (Gradle's own last line says 120: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 119 tests and takes about 5.5 min: `ActingTest` 28, `AppShellTest` 23,
+`EmbeddedBrainTest` 4, `OverlayTest` 22, `SeeingTest` 26, `VoiceTest` 16. (Gradle's own last line says 121: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of

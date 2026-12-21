@@ -67,6 +67,9 @@ class AppShellTest {
         private val KEY = "sk-or-v1-$MARKER-" + java.util.UUID.randomUUID().toString().replace("-", "")
         private const val ENV = "OPENROUTER_API_KEY"
         private const val MISSING = "No key for OpenRouter. Paste it in Settings > Models."
+        /** The task and the text typed in it, for the on-disk check (made-up words, found nowhere else). */
+        private const val TASK = "search the list for the made-up word"
+        private const val TYPED = "Qorvexal"
         @JvmStatic @AfterClass fun restore() = Device.restoreSettings()
     }
 
@@ -526,6 +529,36 @@ class AppShellTest {
         FreefallService.forgetKeys()
         assertTrue("the key is still in the brain's environment", pyEnv(ENV) == null) // the key itself never in a message
         assertNull(pyEnv("FREEFALL_APP_KEYS"))
+    }
+
+    /**
+     * Phase 9: what the brain leaves in the app's data directory after a task, run with the app's own
+     * configuration (no `data_dir`: the brain's `~/.freefall` is in the app's files folder). No file
+     * written since the task began holds a picture (JPEG or PNG, raw or base64), the task's text or the
+     * typed text. The files written are logged, path and size only, with the tag `Freefall`.
+     */
+    @Test fun theBrainKeepsNoScreenOrTextOnDisk() = scripted("type #1 \"$TYPED\"\npress #2\n---\ndone \"found\"") {
+        val t = default()
+        // The brain's modules are loaded before the clock starts: Chaquopy unpacks its native libraries
+        // then, and their bytes are the APK's, not the task's.
+        Python.getInstance().getModule("android_brain")
+        val since = System.currentTimeMillis()
+        s.hooks = object : Hooks by ov { override suspend fun consent(all: List<String>, new: List<String>) = true }
+        s.brainConfig = JSONObject().put("provider", "fake:script").put("decider", "fake").toString()
+        runBlocking { s.task(TASK, Mode.Background, thisApp = true) }
+        waitFor("Results for $TYPED", 30_000) { Device.treeOf(s, t).any { it.says("Results for $TYPED") }.takeIf { it } }
+        runBlocking { s.shutdown() } // the brain closes whatever it holds open
+        val written = File(ctx.applicationInfo.dataDir).walkTopDown().filter { it.isFile && it.lastModified() >= since }.toList()
+        Log.i("Freefall", "files written during a task: ${written.size}")
+        written.forEach { Log.i("Freefall", "written during a task: ${it.path} ${it.length()} bytes") }
+        val signs = listOf(
+            byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()), // JPEG
+            byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A), // PNG
+            "/9j/".toByteArray(), "iVBORw0KGgo".toByteArray(), // the same two in base64
+            TASK.toByteArray(), TYPED.toByteArray(),
+        )
+        val holding = written.filter { f -> f.exists() && f.readBytes().let { b -> signs.any { indexOf(b, it) >= 0 } } }
+        assertTrue("files written during a task hold a picture or its text: ${holding.map { it.path }}", holding.isEmpty())
     }
 
     /** Rule 9: nothing goes to a backup or a device transfer, from any storage the app writes. */
