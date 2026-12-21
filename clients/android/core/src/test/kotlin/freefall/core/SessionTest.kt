@@ -581,6 +581,40 @@ class SessionTest {
         assertEquals(1, brain.of("computer.input.nack").size)
     }
 
+    /**
+     * Rule 7: the brain ended the task with the finger still down (the phone refused the brain's own move
+     * back, so its release never came). The label that ends the task lets it go there and then, silently,
+     * not after HELD_MAX_MS: "Listening tells clients to drop pending commands and release held input".
+     */
+    @Test
+    fun rule7_theTaskEndingLetsAHeldFingerGo() = runTest {
+        held()
+        line("m2", "move 50 60")
+        runCurrent()
+        brain.push("computer.label.updated", """{"label":"Listening"}""")
+        runCurrent()
+        assertEquals(1, input.letGos)
+        assertTrue(input.held.isEmpty())
+        assertTrue(brain.of("computer.input.nack").isEmpty(), "silently: the brain ended the task itself")
+        advanceTimeBy(120_000) // the watchdog stood down
+        assertTrue(brain.of("computer.input.nack").isEmpty())
+    }
+
+    /** Rule 7: the same when the label comes while a line still runs (the brain's release came too late and is dropped with the queue). */
+    @Test
+    fun rule7_theTaskEndingMidLineLetsAHeldFingerGo() = runTest {
+        held()
+        line("back", "move 10 20"); line("w", "wait 5000"); line("rel", "release mouse")
+        runCurrent()
+        brain.push("computer.label.updated", """{"label":"Paused"}""")
+        runCurrent()
+        assertEquals(1, input.letGos)
+        assertTrue(input.held.isEmpty())
+        advanceTimeBy(120_000)
+        assertEquals(listOf(Gesture.Hold(10.5, 20.5), Gesture.Move(10.5, 20.5)), input.performed.map { it.first }, "the dropped release never ran")
+        assertTrue(brain.of("computer.input.nack").isEmpty())
+    }
+
     @Test
     fun aTouchThatCancelsAHeldFingerReportsItReleased() = runTest {
         held()

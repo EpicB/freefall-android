@@ -546,6 +546,25 @@ class ActingTest {
     }
 
     /**
+     * Rule 7: the brain ending the task (its label goes back to "Listening") with the finger still down,
+     * as when the phone refused the brain's own move back, lets it go there and then: silently, since
+     * the brain has already forgotten the button, and not after HELD_MAX_MS.
+     */
+    @Test fun rule7_theTaskEndingLetsAHeldFingerGo() = withScope { scope ->
+        val b = board()
+        val d = Driven(scope)
+        holdOverACell(d, b)
+        d.brain.push("computer.label.updated", """{"label":"Listening"}""")
+        val seen = watchBoard(2_500)
+        Log.i(TAG, "verify: the task ended while held; the read-out said $seen")
+        assertEquals("board: tray", seen.last())
+        assertTrue("$seen", seen.none { it.startsWith("board: in") })
+        assertTrue(d.hands.held.isEmpty())
+        assertTrue("a nack for a let-go the brain asked for", d.brain.of("computer.input.nack").isEmpty())
+        runBlocking { d.session.close() }
+    }
+
+    /**
      * Rule 7: Stop while a held finger's part is never answered by the system still returns in bounded time:
      * the move back and the lift each wait no longer than their own time and the margin. Nothing real is
      * dispatched here: the hold and the first move are answered at once, every later part never.
@@ -851,6 +870,10 @@ class ActingTest {
      * Needs a real touch, which the device side cannot make: `input` from the shell does not cancel a
      * dispatched gesture (README, "Device facts"). Run with the instrumentation argument `realtouch=true`
      * while the PC taps the screen through the emulator console (`adb emu event mouse ...`); skipped otherwise.
+     *
+     * For Android 15 and older only. On Android 16 (the test emulator) the system no longer cancels a
+     * dispatched gesture for the service when the user touches the screen, so no nack comes and this
+     * fails there by design (README, "Device facts", "A finger held down": the phase 11 review's probe).
      */
     @Test fun realTouchCancelsAGestureAndNacks() = withScope { scope ->
         org.junit.Assume.assumeTrue(androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("realtouch") == "true")

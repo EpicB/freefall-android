@@ -103,6 +103,14 @@ install unknown apps: allow it, for this install. Then:
   ends when it runs that long or after a number of model turns: 40 for 5 minutes, 120 for 15. At
   2 minutes the brain keeps its own turn limits (10 in Drive, 6 otherwise). Longer tasks make
   more requests to your model provider, and each one is billed.
+- **Placing things, and games** (Drive). The model can put a finger down, move it, look, move
+  again and only then let go, so a piece can be set down exactly. Before such a task: set
+  "Longest task" to 15 minutes; drag the bubble away from the part of the screen the task works
+  in (a point under Freefall's own windows is refused, and a refusal ends a Drive task); set the
+  phone's screen timeout long, because Freefall does not keep the screen on; and do not touch
+  the app while Freefall works in it (on Android 16 Freefall is not told about a touch). Each
+  placed piece takes two model requests or more. Fast games, and boards that never stop moving,
+  cannot be played ("Known limits (phase 11)").
 - **Last task.** The app's screen shows what the last task did, under "Last task": the version,
   mode and scope, your request, each step with its result, what the model said, how it ended and
   how long it took. Typed text shows as its length only. **Copy** puts it on the clipboard so you
@@ -165,8 +173,61 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 ## The checks
 
 Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
-final state of phase 11 (21 Dec 2026), one after another after the last source change. The device
-suite runs against the release build, as `PLAN.md` asks; it installs both fixture apps first.
+final state of the review of phase 11 (21 Dec 2026), one after another after the last source
+change. The device suite runs against the release build, as `PLAN.md` asks; it installs both
+fixture apps first.
+
+| Check | Command | Result |
+|---|---|---|
+| `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 15s; 52 tests, 0 failures |
+| Device suite, release, twice | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | first: "Finished 152 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 7m 38s; result XML 150 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`). Second: the same, "Finished 152 tests", BUILD SUCCESSFUL in 7m 34s; 150 tests, 0 failures, 0 errors, the same 2 skipped |
+| The held-finger tests, five times | the same, with the 12 held-finger tests of `ActingTest` as the class filter (phase 11's eleven and the review's one) | 12 tests, 0 failures, each of five runs in a row |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5252 passed, 49 skipped in 434.45s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase11.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme); versionCode 11, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56770741 bytes, SHA-256 `6225ebfd03c2e63ba5b6b70a8e3fa145b4aee25ad7e6c8f119671169260a8c15` |
+| Install over phase 10 | with the emulator in airplane mode: `adb install dist/freefall-phase10.apk`, `adb install -r` the new APK, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; versionCode 10, then 11 (versionName 0.2); the app opened on `MainActivity`; then uninstalled, airplane mode off again |
+
+**The review of phase 11** first ran the phase's checks again on its commit as it came: `:core`
+50 tests, 0 failures; the release device suite "Finished 151 tests", 149 in the result XML, 0
+failures, the same 2 skipped. It then changed one thing, settled one question the phase had left
+open, and corrected this file where the answer differed. The table above is from after that.
+
+- **A finger could stay down after the task had ended,** for up to `HELD_MAX_MS` (60 s): when the
+  phone refused the brain's own move back, and when the brain's let-go was still in the client's
+  queue as the task's last label came. `Session.handle` now lets a held finger go at that label
+  ("The task's end" in the phase 11 section). `SessionTest.rule7_theTaskEndingLetsAHeldFingerGo`
+  and `…_theTaskEndingMidLineLetsAHeldFingerGo` both failed before the change ("expected: <1>
+  but was: <0>"), and `ActingTest.rule7_theTaskEndingLetsAHeldFingerGo` failed with the new line
+  taken out ("expected:<board: [tray]> but was:<board: [over 2,2]>"). What the brain sends was
+  read off three tests of the brain, written for the review and not kept: after a `click` or a
+  `move` that the client refuses while the button is held, the brain sends the move back and
+  `release mouse`; when the client refuses that move back, no release follows.
+- **Does a touch by the user end a held finger?** The phase assumed the system would report it
+  and had not tried. A temporary test with a touchscreen of its own (uinput) showed that Android
+  16 reports nothing ("A real touch, the review's probe" under "Device facts"; "Where phase 11
+  differs"; "Known limits (phase 11)"). No code changed. The test is not kept: it needs a second
+  input device, and what it measured is in "Device facts".
+- **Three of the phase's tests were broken again on purpose,** one line each, after the two
+  whole runs. With `Session.stop` not letting go,
+  `SessionTest.rule7_stopLetsAHeldFingerGoAndTellsTheBrain` failed ("expected: <1> but was:
+  <0>"; two more Stop tests failed with it, because the same call stops the running line). With
+  `Hands.letGo` dispatching although the screen is off,
+  `ActingTest.rule11_screenOffWhileHeldDispatchesNothingAndCountsTheFingerUp` failed
+  ("dispatched with the screen off expected:<2> but was:<3>"). With the guard on `hold mouse`
+  taken out, `ActingTest.rule5_aHoldOnTheBubbleIsRefused` failed ("expected off_target_window");
+  the emulator was in airplane mode for these two, since a hold that reaches the bubble could
+  open the recogniser. Each line was put back (the changed source files had the same checksums
+  before and after), and `:core:test` (52 tests) and the three device tests passed again before
+  the APK was built.
+- The list of rule tests was built again from the sources (87 tests; 84 before the review) and
+  compared with the result files and with the table below: every one ran and passed, and the
+  table names every one under its class.
+
+Not run in the review: `tests/test_android_platform.py` five times on its own (it ran once,
+inside the brain checks); a new test with the system's animations on; anything on a real phone,
+with a real model or in a real game.
+
+The checks of phase 11 as it came (21 Dec 2026, before the review; its APK was replaced by the
+one above) are kept for the record:
 
 | Check | Command | Result |
 |---|---|---|
@@ -241,8 +302,9 @@ put back, it passed.
 **Rules → named tests.** Each of the eleven rules under "Rules that must hold" in `PLAN.md`, and
 each rule `PLAN-v2.md` adds or extends so far (rule 1's addition and rule 14, phase 10; rule 7's
 held finger, phase 11), has tests named after it (`ruleN_…`), and each of them ran and passed in
-the runs above (device tests: the two release runs of phase 11; `:core` tests: the `:core:test`
-run). The sources have 84 such names (74 before phase 11).
+the runs above (device tests: the two release runs of the review of phase 11; `:core` tests:
+its `:core:test` run). The sources have 87 such tests (84 before the review of phase 11, 74
+before phase 11).
 
 | Rule | Tests |
 |---|---|
@@ -252,7 +314,7 @@ run). The sources have 84 such names (74 before phase 11).
 | 4 Password fields never shown | `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks`, `…_aMovingPasswordFieldNeverShows`, `…_anUnreadableTreeGivesNoFrame`, `…_aPictureGoesWhereItsWindowIsOrNowhere`, `…_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`, `…_aSlowLookDoesNotShowAFieldThatLeftAndCameBack`, `…_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen`, `…_aWindowThatSlidesUpForTheKeyboardKeepsItsMask`, `…_passwordFieldsAreMaskedAndNotListed`, `…_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen`, `…_thePasswordFieldOfAMovingWindowNeverShows`; `OverlayTest.rule4_noMarkOverAPasswordField` |
 | 5 The app's own controls are off limits | `SeeingTest.rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames`, `…_ownWindowsAndRectsAreBlackAndNeverTheTarget`, `…_scopeCutsOwnWindowsAndExtraRects`; `OverlayTest.rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack`, `…_ownWindowsAreBlackInFramesAndInNoTable`; `ActingTest.rule5_tapOnOwnWindowIsRefused`, `…_textIsNotTypedIntoOwnEditor`, `…_aHoldOnTheBubbleIsRefused` (phase 11); `VoiceTest.rule5_listeningOpensNoWindowAndTheBubbleStaysOwn`; `AppShellTest.rule5_theAppsScreenIsNeverSeenOrTouched` |
 | 6 Every confirmation gets an answer the user could see | `SessionTest.rule6_aQuestionThatCannotBeShownIsNo`, `…_noAnswerInTimeIsNo`, `…_noGestureRunsWhileAConfirmationIsUp`, `…_stopAnswersAnOpenQuestionWithNo`; `OverlayTest.rule6_aPillThatCannotShowIsNo`; `VoiceTest.rule6_rule3_speechAnswersNoQuestion` |
-| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10), `…_stopHoldsItsPlaceWhateverTheBubbleSays` and `…_stopComesInAtOnceWithAnimationsOn` (review of phase 10); `ActingTest.rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop` (phase 10 fix), `…_aLateAnswerStillLiftsTheFinger` (review of phase 10); a finger that Freefall holds down is lifted where it went down, dropping nothing, when the task stops or ends (phase 11): `SessionTest.rule7_stopLetsAHeldFingerGoAndTellsTheBrain`, `…_closingLetsAHeldFingerGo`, `…_theBrainClosingLetsAHeldFingerGo`, `…_aFingerHeldWithNoLineIsLetGoAfterHeldMax`, `ActingTest.rule7_stopLetsAHeldFingerGoWhereItWentDown`, `…_aHeldFingerWithNoLineIsLetGoAfterHeldMax`, `…_closingTheSessionLetsAHeldFingerGo`, `…_aHeldFingerTheSystemNeverAnswersDoesNotHoldUpStop`; `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
+| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10), `…_stopHoldsItsPlaceWhateverTheBubbleSays` and `…_stopComesInAtOnceWithAnimationsOn` (review of phase 10); `ActingTest.rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop` (phase 10 fix), `…_aLateAnswerStillLiftsTheFinger` (review of phase 10); a finger that Freefall holds down is lifted where it went down, dropping nothing, when the task stops or ends (phase 11): `SessionTest.rule7_stopLetsAHeldFingerGoAndTellsTheBrain`, `…_closingLetsAHeldFingerGo`, `…_theBrainClosingLetsAHeldFingerGo`, `…_aFingerHeldWithNoLineIsLetGoAfterHeldMax`, `…_theTaskEndingLetsAHeldFingerGo` and `…_theTaskEndingMidLineLetsAHeldFingerGo` (review of phase 11), `ActingTest.rule7_stopLetsAHeldFingerGoWhereItWentDown`, `…_aHeldFingerWithNoLineIsLetGoAfterHeldMax`, `…_closingTheSessionLetsAHeldFingerGo`, `…_aHeldFingerTheSystemNeverAnswersDoesNotHoldUpStop`, `…_theTaskEndingLetsAHeldFingerGo` (review of phase 11); `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
 | 8 Only the brain it started, on loopback | `SessionTest.rule8_aBrainWithoutTheProofGetsNothing`, `…_theSocketIsLoopbackOnly`; `RealBrainTest.rule8_aWrongTokenIsClosedByTheBrain` |
 | 9 API keys | `AppShellTest.rule9_aKeyGivenToTheBrainLandsNowhereElse`, `…_aKeyIsStoredEncryptedAndReadBack`, `…_nothingIsBackedUp`, `…_theAppsScreenSavesAndRemovesAKey` |
 | 10 This app scope | `ActingTest.rule10_keysAndTextGoOnlyToTheTargetsEditor`, `…_tapOnCoverIsRefusedInThisAppScope`; `SeeingTest.rule10_onlyTheTargetsPixelsAndElements` |
@@ -317,7 +379,9 @@ model and processor are not known here. Not verified at all:
 - the restricted-settings step and its wording (way 2 of Install);
 - the screen's timings on a phone (looks, frames, the 400 ms and 2500 ms limits);
 - the phone's own volume keys for Stop (tested with a virtual keyboard);
-- a real touch that interrupts a Drive gesture (the nack path; "Acting" in "Device facts");
+- a touch by the user during a Drive gesture: on Android 16 the client is not told (measured on
+  the emulator, "A finger held down" in "Device facts"); the nack path is for Android 15 and
+  older and was never run;
 - the microphone, on-device recognition and spoken replies with real sound;
 - the arm64 build itself: every automated run used the x86_64 libraries;
 - the manual steps above on a real phone. (On the emulator steps 1 to 5 were run by hand with a
@@ -574,7 +638,8 @@ and every action gives `bad_command`.
   that moment, else `off_target_window`. A long press lasts the long-press timeout plus 200 ms; a
   scroll is a swipe opposite to the amount, centred on the point, shortened until it fits the
   scope. If the system cancels a stroke (a real touch), the command fails with `UserInterrupted`,
-  and `:core` sends the nack. No touch is ever injected to cancel one.
+  and `:core` sends the nack. No touch is ever injected to cancel one. (Android 16 does not
+  cancel it for a touch: "A finger held down" in "Device facts".)
 - **Background** touches nothing. A click or scroll goes to the deepest node of the target's top
   window under the point, or its nearest ancestor that takes the action. Only a node that the
   target app itself reports counts: a widget host shows other apps' nodes inside its own window.
@@ -720,6 +785,7 @@ No test covers these:
 - **The package of a Background `click X Y` node.** The fixture shows no other app's nodes in its
   window.
 - **A real touch that cancels a gesture** (`onCancelled`, then the nack): see "Device facts".
+  Phase 11's review found that Android 16 never does this.
 
 ## Overlay and control (phase 6)
 
@@ -1313,8 +1379,8 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
   `to(x, y, ms)` sends one part with `dispatchGesture` and waits for it to finish. The first part
   is a new stroke that will continue, each next one is `continueStroke` from where the last one
   ended. Points are whole pixels. All parts and the lift stay within `GESTURE_MAX_MS` (1 s);
-  rule 11 is checked again before every part after the first. A part the system cancels (a real
-  touch, the screen going off) ends the gesture as `UserInterrupted`. `use { … }` always lifts the
+  rule 11 is checked again before every part after the first. A part the system cancels (the
+  screen going off; a real touch on Android 15 and older) ends the gesture as `UserInterrupted`. `use { … }` always lifts the
   finger at the end, also when the work was cancelled: the lift is a short still part that
   does not continue, sent after the part in flight ends (bounded, below). Phase 11 can call `to` from several commands and `lift` later.
 - **A part that stays still** moves 1 px back along the way the finger came, and returns: a pixel
@@ -1514,14 +1580,25 @@ and `tests/test_android_platform.py`.
   goes back and lifts where it went down. Any other acting line while the finger is down (`click
   74 267`) is refused with `a finger is down, release mouse first`, which in Drive stops the
   brain's run; the run's end then sends that let-go.
-- **Letting go without a line** (rule 7, `Session.letGo`, `Hands.letGo`). On Stop, on the
-  session's close by either side, and when no line came for `HELD_MAX_MS` (60 s) after the last
-  one, the client stops the running line, moves the finger back to where it went down in
+- **The task's end** (rule 7, `Session.handle`; added by the review). When the brain's label goes
+  to "Paused" or "Listening" the task is over, and the client lets a finger that is still down go
+  as in the next point, silently: no nack, since the brain has already forgotten the button. The
+  finger is still down then in two cases. The client refused the brain's move back (the bubble
+  now covers the down point, the scope changed): the brain then sends no `release mouse` (seen in
+  a brain test). Or the brain's let-go is still in the queue when the label comes (the brain
+  waits 3 s for it) and is dropped with the queue. Before the review the finger then stayed down
+  for up to `HELD_MAX_MS` with the task already shown as ended. Upstream's rule for clients is the
+  same: "Listening tells clients to drop pending commands and release held input"
+  (`src/freefall/server/session.py`).
+- **Letting go without a line** (rule 7, `Session.letGo`, `Hands.letGo`). On Stop, at the task's
+  end (above), on the session's close by either side, and when no line came for `HELD_MAX_MS`
+  (60 s) after the last one, the client stops the running line, moves the finger back to where it went down in
   `DRAG_MS`, keeps it still and lifts it. It runs although Stop refuses every line, is never
   cancelled, and is bounded: the move back waits at most `DRAG_MS` + 500 ms, then the phase 10
   lift (at most the part in flight's time + 500 ms, then 200 + 500 ms). A part the system cancels
   counts as done. Stop's nack, and the watchdog's (scope `user-input`), carry `released:
-  ["mouse_left"]`; so does the nack of a real touch that cancels a held part.
+  ["mouse_left"]`; so does the nack of a part the system reports cancelled (a touch by the user
+  on Android 15 and older; Android 16 reports none, see "Where phase 11 differs").
 - **The screen off** (rule 11). With the screen off or the phone locked no line and no let-go
   dispatches anything, and the finger counts as up (`held` is empty, `released` names it). Android
   cancels the touch when the screen stays off a while (1 s did); after only a moment it did not,
@@ -1549,10 +1626,20 @@ and `tests/test_android_platform.py`.
 - **The watchdog's nack has scope `user-input`.** The protocol has no scope for "no line came";
   a new one would need the brain and the schema. The brain stops the job for any nack, which is
   what the plan asks.
-- **A touch between lines is not seen.** Measured: after a real touch cancels a held finger, the
-  next part (`move` or `release mouse`) is answered "completed" and reaches no app. Only a touch
-  during a part ends it as `UserInterrupted`. The model then sees in its next screenshot that the
-  piece is not held.
+- **On Android 16 a touch by the user is not seen at all.** The plan counts the finger as up "when
+  its next part comes back cancelled, which is reported as interrupted by the user, as today".
+  On Android 16 no part comes back cancelled: the system no longer cancels a service's gesture
+  when the user touches the screen (`MotionEventInjector.onMotionEvent`, behind its flag
+  `motionEventInjectorCancelFix`), so `onCancelled` never comes, neither between lines nor during
+  one. Measured in the review with a second touchscreen (uinput), "A finger held down" under
+  "Device facts": a tap in the window under the finger cancels the touch for that app (the piece
+  goes back to the tray, nothing is dropped) and every part is still answered "completed"; a tap
+  in another window (the status bar) leaves the held finger alone, and it goes on moving and
+  drops the piece as told. The model sees in its next screenshot that the piece is not held. On
+  Android 15 and older the same source cancels the gesture and the client reports
+  `UserInterrupted` with `released` (version 1's path; never run, no such device here). This
+  holds for every Drive gesture, not only a held finger: on Android 16 touching the screen does
+  not pause a task. Stop does.
 - **The move back is not checked against the scope.** The touch stays with the window it went
   down in, and a refused move back would leave the finger down. A `ponytail:` in `goBack` says
   when to change it.
@@ -1578,14 +1665,28 @@ and `tests/test_android_platform.py`.
   and move it, one to look and let go (more when it must be moved again).
 - **Quick-reaction games, and boards that never stop moving,** cannot be played: the screenshot is
   old by the time the model answers, and the brain refuses a target that moved (`stale_target`).
-- **A drop the gate wants confirmed loses its finger** when the user touches Allow: the touch
-  cancels the held finger (measured with a real touch, above), and the next lines reach no app.
+- **A drop the gate wants confirmed loses its finger on Android 15 and older** when the user
+  touches Allow: there any touch cancels the service's gesture (by the source; not run). On
+  Android 16 a touch in another window left the held finger alone (measured with the status bar,
+  not with the pill itself).
 - **How well it plays depends on the model:** reading where a piece is drawn and moving by the
   difference is the model's work.
-- **A touch between lines is not seen** (above): the brain is not told, and the next lines are
-  answered `ok`.
+- **Do not touch the app Freefall is working in.** On Android 16 Freefall is not told about a
+  touch (above). A touch in the window under a held finger cancels it cleanly, but the client
+  still counts the finger as down: the next `move` and `release mouse` are answered `ok` and reach
+  no app, and a new `hold mouse` is refused ("a finger is down, release mouse first"), which ends
+  a Drive task. The task's end then clears the client's state. Stop works throughout.
+  ponytail: no touch watcher. Upgrade: a window that hears touches outside itself
+  (`FLAG_WATCH_OUTSIDE_TOUCH`), if it can tell the user's finger from Freefall's own.
+- **The bubble over a board.** A point under Freefall's own windows is refused (rule 5), and a
+  refusal ends a Drive task: drag the bubble off the part of the screen the task works in.
+- **The screen timing out.** Freefall does not keep the screen on. If the phone's screen timeout
+  passes while the model is thinking, the screen goes off and rule 11 stops everything. Not
+  measured; set the phone's screen timeout long for a long task.
 - **After a brief screen-off** the finger may still be down until the next line or let-go sends it
-  back; with the screen off nothing is sent, as rule 11 asks.
+  back; with the screen off nothing is sent, as rule 11 asks. A session that closes in that
+  moment forgets the finger (`Hands` lives as long as its session); the system cancels the touch
+  once the screen has been off a while (1 s did).
 - **Letting go at the down point** puts back what was picked up in this fixture and in apps that
   drop where the finger lifts; an app that drops where the piece was drawn when it was picked up
   may still place it there.
@@ -1853,7 +1954,9 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   device. Do not try them: Gboard takes them for a stylus and then shows its stylus toolbar and
   tutorial instead of the keyboard, which breaks the keyboard tests in `SeeingTest`. Clearing
   Gboard's data (`pm clear com.google.android.inputmethod.latin`) and rebooting the emulator put it
-  right.
+  right. Settled in phase 11's review with a uinput touchscreen, which makes real touches from a
+  test: on Android 16 a real touch does not cancel a dispatched gesture for the service at all
+  ("A finger held down", below), so the `onCancelled` path can only run on Android 15 and older.
 - **Starting an activity from the service in the background.** It works: `open "fixture"` from the
   home screen brought it to the front.
 - **Back with the keyboard up.** It only hides the keyboard; the screen stays. That holds once the
@@ -2256,6 +2359,24 @@ logcat was kept):
 - **A real touch** (a uinput tap at 540, 2250) while the finger was held: the app got a cancel
   (`tray`, never `in`). The next continuation was answered "completed" and reached no app; a new
   gesture afterwards worked.
+- **A real touch, the review's probe** (21 Dec 2026; a temporary test with a uinput touchscreen
+  named "Freefall test touch", deleted afterwards). No touch gave the service `onCancelled`:
+  - a tap in the board's window (540, 2250) 500 ms into a plain 2 s stroke from the piece to a
+    cell: the stroke was answered "completed" after 2001 ms; the board read `tray` and never
+    `in`; a new stroke afterwards worked (`in 3,3`);
+  - the same tap 500 ms into a 2 s part of a held finger: "completed" after 2001 ms, `tray`; the
+    lift was answered "completed" too and reached no app;
+  - a tap in another window (the status bar, 540, 30), between two parts and during a 2 s part:
+    the held finger was not disturbed (`over 1,1`, `over 2,3`, `over 3,1`, and `in 3,1` on the
+    lift).
+
+  The reason is in Android 16's source (`MotionEventInjector.onMotionEvent`, branch
+  `android16-release`): a real event is passed on and, with the flag
+  `motionEventInjectorCancelFix`, `cancelAnyPendingInjectedEvents()` is no longer called; without
+  the flag (Android 15 and older) it is, and the service gets `onCancelled`. Two devices in one
+  window are settled by the input dispatcher ("Canceling pointers for device … in <window>" in
+  logcat). So on Android 16 the client is never told about a touch, and the skipped test
+  `realTouchCancelsAGestureAndNacks` cannot pass there.
 - **The screen off.** Off for 1 s: the touch was cancelled (`tray` after waking), and the tree
   could not be read while off. Off for only a moment (sleep, then wake at once): not cancelled, the
   board still read `over 1,2` when the screen came on; the client's let-go then sent it back
@@ -2283,12 +2404,12 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 149 tests (phase 11): `ActingTest` 51, `AppShellTest` 25,
+The suite is 150 tests (review of phase 11): `ActingTest` 52, `AppShellTest` 25,
 `EmbeddedBrainTest` 4, `OverlayTest` 25, `SeeingTest` 26, `VoiceTest` 18. (Gradle's own last line
-says 151: it counts the two skipped tests twice.) It runs with the system's animations off
+says 152: it counts the two skipped tests twice.) It runs with the system's animations off
 (`animationsDisabled = true` in `app/build.gradle.kts`), and a phone has them on: a test of
 anything an animation could change turns them on for itself, as
-`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 50 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 52 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of

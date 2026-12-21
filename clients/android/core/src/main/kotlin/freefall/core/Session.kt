@@ -255,14 +255,18 @@ class Session(
         end("the brain closed the session")
     }
 
-    private fun handle(e: BrainEvent) {
+    private suspend fun handle(e: BrainEvent) {
         when (e) {
             is BrainEvent.Created -> {}
             is BrainEvent.Label -> {
-                // The task ended: what is left never runs, silently.
+                // The task ended: what is left never runs, silently. Rule 7: a finger still down is let go
+                // where it went down (the brain: "Listening tells clients to drop pending commands and
+                // release held input"). It is down here when the phone refused the brain's own move back,
+                // or when that let-go came too late and is dropped here with the queue.
                 if (e.v.label == "Paused" || e.v.label == "Listening") {
                     worker?.cancel()
                     queue.clear()
+                    letGo()
                 }
                 hooks.label(e.v.label, e.v.detail)
             }
