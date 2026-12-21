@@ -145,6 +145,9 @@ data class InputNack(
 
 @Serializable data class InputTextAppend(val text: String, val spoken: Boolean? = null)
 
+/** Phase 12: the last messages the user gave, as planner context; "" forgets them (and the brain's task history). */
+@Serializable data class MemorySet(val text: String)
+
 @Serializable
 data class AxResult(
     @SerialName("query_id") val queryId: String,

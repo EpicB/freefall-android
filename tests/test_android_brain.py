@@ -115,3 +115,11 @@ def test_keys_live_in_the_environment_only_while_the_brain_runs(tmp_path):
     with pytest.raises(ValueError):
         android_brain.start("a" * 32, overrides, "local:", keys)
     assert "OPENROUTER_API_KEY" not in os.environ
+
+
+def test_is_stop_through_the_bridge():
+    """Phase 12: the app asks upstream's stop phrases through android_brain, with no brain running."""
+    for text in ("stop", "Cancel.", "never mind", "stop stop", "arrête", "freefall stop"):
+        assert android_brain.is_stop(text) is True, text
+    for text in ("stop that and open the clock", "make it 6 instead", "", "open the clock"):
+        assert android_brain.is_stop(text) is False, text

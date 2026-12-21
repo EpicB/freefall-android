@@ -20,6 +20,7 @@ import freefall.core.ConsentStore
 import freefall.core.Hooks
 import freefall.core.LoopbackTransport
 import freefall.core.Mode
+import freefall.core.Remembered
 import freefall.core.Session
 import freefall.core.SessionConfig
 import freefall.core.TaskUpdated
@@ -58,6 +59,7 @@ class FreefallService : AccessibilityService() {
     companion object {
         private const val TAG = "Freefall"
         /** The answer to a task given while this app's own screens fill the display (see begin). */
+        internal const val STEER_LATE = "The task did not stop in time, so what you added was not given. Say it again."
         internal const val OWN_SCREEN = "Freefall does not look at its own screen. Go to the home screen or the app you want help with, then give the task again."
         private val current = MutableStateFlow<FreefallService?>(null)
         val connected: StateFlow<FreefallService?> = current
@@ -210,6 +212,16 @@ class FreefallService : AccessibilityService() {
      */
     @Volatile var lastTask: LastTask? = null
 
+    /**
+     * Phase 12: the last 10 messages given to Freefall (typed, spoken, steers), sent with each new task's text as
+     * `memory.set`. In this process's memory only (rule 14); Forget clears it ([forget]).
+     */
+    val memory = Remembered()
+
+    /** Phase 12: the latest task's parts (the request, then each steer's addition), with its mode and scope, for a steer. */
+    private class Given(val parts: List<String>, val mode: Mode, val thisApp: Boolean)
+    @Volatile private var given: Given? = null
+
     private val version: String by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -273,10 +285,16 @@ class FreefallService : AccessibilityService() {
      * cancelled (the user backs out of the consent question) leaves no session open. A text the brain refuses, such as one given while a task runs, comes
      * back through [Hooks.error] and leaves the running task as it is.
      */
-    suspend fun task(text: String, mode: Mode = Mode.DryRun, thisApp: Boolean = false, driveConsent: Boolean = false, spoken: Boolean = false): Unit = lock.withLock {
+    suspend fun task(
+        text: String, mode: Mode = Mode.DryRun, thisApp: Boolean = false, driveConsent: Boolean = false, spoken: Boolean = false,
+        parts: List<String> = listOf(text),
+    ): Unit = lock.withLock {
         val record = LastTask("Freefall $version, ${mode.wire}, ${if (thisApp) "This app" else "Whole phone"}", text)
         lastTask = record
+        given = Given(parts, mode, thisApp)
         try { given(text, mode, thisApp, driveConsent, spoken, record) } catch (e: Exception) { record.ended("not started: ${e.message}"); throw e }
+        // Remembered once it went to the brain; the text it went with held only the earlier ones.
+        memory.add(parts.last())
     }
 
     private suspend fun given(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, spoken: Boolean, record: LastTask) {
@@ -349,7 +367,7 @@ class FreefallService : AccessibilityService() {
             // sends a label only when the label changes, so none would follow.
             o.watch.busy.compareAndSet(false, null)
             o.watch.record = record
-            o.session.sendText(text, spoken)
+            o.session.sendText(text, spoken, memory.text())
             sent.complete(Unit)
         } finally {
             if (!sent.isCompleted) frames.cancel() // no text went out: no frames either
@@ -368,15 +386,33 @@ class FreefallService : AccessibilityService() {
     }
 
     /**
-     * Phase 8: speech while a task runs goes to that task's session whatever the defaults are, so a
-     * spoken "stop" reaches the brain (which stops the task). False when no task runs, or the user
-     * stopped it: sending would undo Stop (`Session.sendText` clears it), so then the text is a new task.
+     * Phase 12, a steer: the running task was stopped (the caller's Stop); once the brain is idle the steer's task
+     * is returned, in the stopped task's mode and scope: its text is [steered] of every part. No text ever goes to
+     * a busy brain (it would refuse it). Null, and the bubble says so, when the task did not stop within
+     * [Tuning.STEER_WAIT_MS], or there is no task to steer.
      */
-    internal suspend fun toRunningTask(text: String): Boolean = lock.withLock {
-        val o = open?.takeIf { captures?.isActive == true && !it.watch.ended && !it.session.stopped } ?: return@withLock false
-        o.session.sendText(text, spoken = true)
-        true
+    internal suspend fun steer(addition: String): Triple<List<String>, Mode, Boolean>? {
+        val g = given ?: return null
+        val idle = withTimeoutOrNull(Tuning.STEER_WAIT_MS) {
+            stop() // again after the caller's: done once this returns
+            val w = lock.withLock { open?.watch } ?: return@withTimeoutOrNull Unit
+            w.busy.first { it != true || w.ended } // Paused (or Listening) from the brain; with a finger held, 0.8 to 2.3 s
+        }
+        if (idle == null) { hooks.error("steer", STEER_LATE); return null }
+        return Triple(g.parts + addition, g.mode, g.thisApp)
     }
+
+    /** Phase 12: Forget. The remembered messages go, and the open session's copy in the brain too (rule 14). */
+    suspend fun forget() {
+        memory.clear()
+        lock.withLock { open }?.session?.setMemory("")
+    }
+
+    /**
+     * Phase 12: upstream's stop phrases ("cancel", "never mind", ...), through android_brain. Asked only about a
+     * sentence said to Freefall while a task runs, never for other speech (rule 12); blocking, off the main thread.
+     */
+    internal fun isStop(text: String): Boolean = pyBrain().callAttr("is_stop", text).toBoolean()
 
     /** The user's Stop: no later command acts. */
     suspend fun stop() { lock.withLock { open }?.session?.stop() }

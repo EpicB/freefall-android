@@ -126,8 +126,19 @@ install unknown apps: allow it, for this install. Then:
   a countdown, **Allow** and **Cancel**. No answer in time is Cancel; the model cannot press it.
 - **Voice.** Hold the bubble (about 0.4 s, or your own touch-and-hold delay when longer), say the
   task, let go. The words show in the bubble and start a task with the mode and scope last picked
-  in the box. While a task runs, what you say goes to that task: "stop" stops it. A hold does nothing
-  while the box, the consent question or the pill is up.
+  in the box. While a task runs, "stop" (or "cancel", "never mind") stops it, and anything else
+  steers it: the task stops and starts again with both sentences. A hold does nothing while the
+  box, the consent question or the pill is up.
+- **Keep listening** (under Voice, off by default; it asks for a yes first). While the screen is on
+  and unlocked and no call is on, Freefall listens without a hold. Start or end a sentence with
+  your work word ("freefall, open the clock") to give a task, or while one runs to add to it
+  ("freefall, make it 6 instead"); say your stop word ("stop") alone to stop it. Anything said
+  without the word does nothing and is kept nowhere. Voice never answers a question. Both words
+  can be changed, and "Try your words" shows what the phone hears. The task box has the same
+  switch.
+- **Freefall remembers** the last 10 things you asked it, typed or said, and sends them to your
+  model provider with each new task, so "now the same for 6" works. They are kept in the phone's
+  memory only; **Forget** clears them.
 - **The bubble** shows the state (Idle, Listening, Thinking, Working, Paused, Done, Error), the step and the
   model's latest words; an error is shown whole. With no task running it names the mode a spoken
   task will use ("Spoken tasks: Dry-run"). Drag it anywhere.
@@ -162,7 +173,8 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
    and no further step. Turn on "Speak replies" (if it turns itself off, note its sentence), give a
    task, and check that its lines are spoken and that Stop silences them at once. Turn on airplane
    mode and say a task again: the words must still come (on-device only; the task itself then
-   fails for want of a network).
+   fails for want of a network). Then Keep listening: the steps under "By the user, on their
+   phone" in the phase 12 section.
 7. **What to note.** For each step: what the bubble said, the phone, its Android version. If a
    task says "No picture of the screen: …", or a hold says "Listening failed (Android's speech
    error N)." or error 9 with the microphone allowed, note it whole; with a cable,
@@ -173,9 +185,35 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 ## The checks
 
 Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
-final state of the review of phase 11 (21 Dec 2026), one after another after the last source
-change. The device suite runs against the release build, as `PLAN.md` asks; it installs both
-fixture apps first.
+final state of phase 12 (21 Dec 2026), one after another after the last source change. The device
+suite runs against the release build, as `PLAN.md` asks; it installs both fixture apps first.
+
+| Check | Command | Result |
+|---|---|---|
+| `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 15s; 73 tests, 0 failures (`HeardTest` 21); five runs in a row before it, the same |
+| Device suite, release, twice | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | first: "Finished 162 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 8m 40s; result XML 160 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`). Second: the same, "Finished 162 tests", BUILD SUCCESSFUL in 8m 11s; 160 tests, 0 failures, 0 errors, the same 2 skipped |
+| The ten new device tests, five times | the same, with the 8 new tests of `VoiceTest` and the 2 of `AppShellTest` as the class filter | 10 tests, 0 failures, each of five runs in a row |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5258 passed, 49 skipped in 431.91s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| The two brain test files, five times | `./brain-checks.sh run` with `tests/test_android_platform.py` and `tests/test_android_brain.py` | 51 passed, each of five runs in a row |
+| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase12.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme); versionCode 12, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56819893 bytes, SHA-256 `92a4fc2736786681c15b50d429cd2e2d98b177f6aea681113b185a98c5f2d68b` |
+| Install over phase 11 | with the emulator in airplane mode: `adb install dist/freefall-phase11.apk`, `adb install -r` the new APK, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; versionCode 11, then 12; the app opened on `MainActivity` (387 ms); then uninstalled, airplane mode off again |
+
+The first two whole runs had the same one failure, `AppShellTest.keepListeningNeedsTheYesAndTheWordsAreChecked`
+("timed out after 5000 ms waiting for: the loop's microphone open"): in the whole suite
+`AppShellTest` runs before `VoiceTest`, whose setup is what grants the microphone, so the loop
+never opened. Alone, or after `VoiceTest`, it had passed. The test now fakes the permission with
+its fake recogniser (and puts it back); it passed alone on a fresh install, then the whole table
+above was run again.
+
+Each new test was seen failing first, with the line it guards taken out: every one of the 21
+`HeardTest` tests (21 breaks of `Heard.kt` and `Session.kt`), the 10 device tests (12 breaks of
+`Overlay.kt`, `FreefallService.kt` and `MainActivity.kt`) and the brain tests (3 breaks). One break
+failed nothing: a steer that does not wait for the task to end ("Where phase 12 differs"). Each
+line was put back, and the files' checksums compared with those before.
+
+Not run: anything with real speech, a real call's sound, or on a real phone; a model.
+
+The checks of the review of phase 11 (21 Dec 2026) are kept for the record:
 
 | Check | Command | Result |
 |---|---|---|
@@ -301,10 +339,10 @@ put back, it passed.
 
 **Rules → named tests.** Each of the eleven rules under "Rules that must hold" in `PLAN.md`, and
 each rule `PLAN-v2.md` adds or extends so far (rule 1's addition and rule 14, phase 10; rule 7's
-held finger, phase 11), has tests named after it (`ruleN_…`), and each of them ran and passed in
-the runs above (device tests: the two release runs of the review of phase 11; `:core` tests:
-its `:core:test` run). The sources have 87 such tests (84 before the review of phase 11, 74
-before phase 11).
+held finger, phase 11; rules 12 and 13 and rule 14's last 10 messages, phase 12), has tests named
+after it (`ruleN_…`), and each of them ran and passed in the runs above (device tests: the two
+release runs of phase 12; `:core` tests: its `:core:test` run). The sources have 94 such tests
+(87 before phase 12, 84 before the review of phase 11, 74 before phase 11).
 
 | Rule | Tests |
 |---|---|
@@ -319,9 +357,11 @@ before phase 11).
 | 9 API keys | `AppShellTest.rule9_aKeyGivenToTheBrainLandsNowhereElse`, `…_aKeyIsStoredEncryptedAndReadBack`, `…_nothingIsBackedUp`, `…_theAppsScreenSavesAndRemovesAKey` |
 | 10 This app scope | `ActingTest.rule10_keysAndTextGoOnlyToTheTargetsEditor`, `…_tapOnCoverIsRefusedInThisAppScope`; `SeeingTest.rule10_onlyTheTargetsPixelsAndElements` |
 | 11 Nothing while locked or screen off | `ActingTest.rule11_lockedGivesNoFrameAndNoAction`, `…_screenOffGivesNoFrameAndNoAction`, `…_screenOffWhileHeldDispatchesNothingAndCountsTheFingerUp` (phase 11); `VoiceTest.rule11_noListeningWhileLocked`, `…_noListeningWithTheScreenOff` |
-| 14 What Freefall remembers stays in memory and can be cleared (`PLAN-v2.md`; phase 10: the last-task record) | `AppShellTest.rule14_theLastTaskIsInMemoryOnlyAndCanBeCleared` |
+| 12 Speech not said to Freefall starts nothing and is kept nowhere (`PLAN-v2.md`, phase 12) | `HeardTest.rule12_speechNotSaidToFreefallSendsNothing`; `VoiceTest.rule12_speechNotSaidToFreefallStartsNothingAndIsKeptNowhere` |
+| 13 Voice can stop and never approve; no microphone with the screen off, locked or in a call (`PLAN-v2.md`, phase 12) | `VoiceTest.rule13_theLoopListensOnlyWhileTheScreenIsOnUnlockedAndTheBoxClosed`, `…_aCallClosesTheMicrophone`, `…_withThePillUpVoiceCanStopAndNeverApprove` |
+| 14 What Freefall remembers stays in memory and can be cleared (`PLAN-v2.md`; phase 10: the last-task record; phase 12: the last 10 messages) | `AppShellTest.rule14_theLastTaskIsInMemoryOnlyAndCanBeCleared`, `…_rememberedMessagesAreInMemoryOnlyAndForgetClearsThem` (phase 12); `HeardTest.rule14_forgetReachesAnOpenSessionAtOnce` (phase 12) |
 
-`SessionTest` and `RealBrainTest` are `:core` tests; the rest are device tests and passed in the
+`SessionTest`, `HeardTest` and `RealBrainTest` are `:core` tests; the rest are device tests and passed in the
 release run above. The first column shortens `PLAN.md`'s wording.
 
 ## Known limits
@@ -1681,8 +1721,10 @@ and `tests/test_android_platform.py`.
 - **The bubble over a board.** A point under Freefall's own windows is refused (rule 5), and a
   refusal ends a Drive task: drag the bubble off the part of the screen the task works in.
 - **The screen timing out.** Freefall does not keep the screen on. If the phone's screen timeout
-  passes while the model is thinking, the screen goes off and rule 11 stops everything. Not
-  measured; set the phone's screen timeout long for a long task.
+  passes while the model is thinking, the screen goes off: the task keeps running, but no frame
+  is taken and no gesture is sent (rule 11). (This said
+  "rule 11 stops everything" until phase 12 measured it: "Keep listening (phase 12 …)" in
+  "Device facts".) Set the phone's screen timeout long for a long task.
 - **After a brief screen-off** the finger may still be down until the next line or let-go sends it
   back; with the screen off nothing is sent, as rule 11 asks. A session that closes in that
   moment forgets the finger (`Hands` lives as long as its session); the system cancels the touch
@@ -1692,6 +1734,164 @@ and `tests/test_android_platform.py`.
   may still place it there.
 - **Nothing was tried on a real phone, nor in a real game.** Every number is from the emulator and
   the fixture's board.
+
+## Keep listening, the two words, steering, memory (phase 12)
+
+A switch, "Keep listening", keeps the microphone open while the screen is on and unlocked. A
+sentence that starts or ends with the work word ("freefall") is a task, or while a task runs a
+steer; the stop word ("stop") alone stops the running task; anything else does nothing. The last
+10 messages given to Freefall go to the brain with each new task. Files: `core/.../Heard.kt` (new:
+the table below as `route`, `addressed`, `steered`, `Remembered`), `core/.../Protocol.kt`
+(`MemorySet`), `core/.../Session.kt` (`sendText`'s `memory`, `setMemory`), `core/.../Device.kt`
+(`VoiceOff.retry`), `app/.../Overlay.kt` (the loop, the screen and call watchers, `act`), `Voice.kt`
+(three errors that may be tried again; `Speaker.lastSpoke`), `FreefallService.kt` (`memory`,
+`steer`, `forget`, `isStop`; `toRunningTask` is gone), `Settings.kt`, `Tuning.kt`,
+`MainActivity.kt` (the switch and its yes, the two words, "Try your words", "Freefall
+remembers"), `app/build.gradle.kts` (code 12), `app/src/main/python/android_brain.py` (`is_stop`),
+in the brain only `src/freefall/server/session.py` (`memory_hint`), and the tests in `HeardTest`
+(21, new), `VoiceTest` (8 new), `AppShellTest` (2 new), `tests/test_android_platform.py` and
+`tests/test_android_brain.py`.
+
+### How it works
+
+- **What a sentence does** (`route`, rows of `PLAN-v2.md` step 1). The work word counts at the
+  start or the end of the sentence only, after any "hey", "ok" or "okay", whatever its case,
+  punctuation, and spaces inside it ("Free fall, open the clock" is "open the clock"). Inside the
+  sentence, or as part of a longer word ("freefallish"), it is not the word.
+
+  | Freefall is | Heard | Result |
+  |---|---|---|
+  | Idle | "freefall, open the clock" | a spoken task "open the clock", in the stored mode and scope |
+  | Idle | "freefall" alone | the sentence heard in the 20 s before (`BEFORE_WORD_MS`) is the task; with none, the bubble says "Say your word and then the task, such as: freefall, open the clock." |
+  | Idle | "stop", "freefall stop", "freefall, cancel" | nothing (no task named "stop") |
+  | Working | the stop word alone ("stop", "freefall stop", "please stop") | the client's own Stop |
+  | Working | "freefall, cancel", another of upstream's stop phrases | Stop |
+  | Working | "freefall, make it 6 instead" | a steer |
+  | Working | "freefall" alone | nothing |
+  | Either | anything else | nothing; kept 20 s in memory as "the sentence before", then dropped |
+  | Either, a hold on the bubble | any sentence (no word needed) | idle: a task; working: the stop word or a stop phrase stops, anything else steers |
+
+  "Working" is a task running or the confirmation pill up. Upstream's stop phrases come from the
+  brain's `freefall.audio.utterance.is_stop`, through `is_stop` in `android_brain.py`, and are
+  asked only about a sentence said to Freefall while working: Python is never asked about other
+  speech, nor about anything while idle (`HeardTest.upstreamsStopIsAskedOnly…`).
+- **A heard sentence's way** (`Overlay.listenLoop`, then `heard`, then `act`). The loop opens one
+  on-device session (`recogniser.listen`, at most `LISTEN_MAX_MS`), takes its text, closes it and
+  waits until it has closed, then opens the next. The text goes to `route` on a worker thread with
+  the state as it is then. `Other` keeps the text in a field of `Overlay` for 20 s (the sentence
+  before), and every other result drops it. `Task` goes to `give` as a typed task does, with
+  `spoken = true`; `Stop` is the Stop button's own `stopNow`; `Steer` is below; `Ask` shows the
+  sentence above. Nothing of other speech is shown, logged, written or sent: it lives in that one
+  field and in the recogniser's own result. The only place it shows is "Try your words", while
+  the app's own screen is up (below), and then nothing acts.
+- **When the microphone is open** (`mayListen`). Keep listening on and its text accepted; the
+  screen on and unlocked (`screenUsable`, as rule 11); no call (`AudioManager.getMode()` is
+  `MODE_NORMAL`); the microphone allowed; a recogniser; no hold under way; the task box and the
+  consent question closed. `SCREEN_OFF` and a mode change cancel the open session at once; the box
+  and the question opening do too. `SCREEN_ON`, `USER_PRESENT`, the mode changing back, the switch,
+  the box or question closing and a hold ending wake the loop at once, which looks again every
+  `LOOP_CHECK_MS` (2 s) besides (`ponytail:`). The bubble's title says "Idle · listening" (or
+  "Working · listening") while the loop's microphone is open. The pill does not close it: voice
+  may stop a pill, and that answers it no (rule 13).
+- **Freefall's own voice.** A sentence whose session opened while Freefall spoke, or within
+  `SPEAK_GUARD_MS` (700 ms) after, can only stop a running task (`guarded`), and is not kept as the
+  sentence before. `AndroidSpeaker.lastSpoke` is now while it speaks, else when it last ended (an
+  `UtteranceProgressListener`).
+- **A hold** cancels the loop's session, waits until it has closed, listens as in phase 8 and
+  wakes the loop when it ends. Phase 8 sent a sentence held while working to the running task;
+  now no text goes to a busy brain: a stop phrase stops, anything else steers.
+- **Errors.** Nothing heard (error 7): the next session at once. Busy, too many requests, the
+  service disconnected (`VoiceOff.retry`): wait `LISTEN_RETRY_MS` (1 s) and try again. No
+  microphone, no language, no recogniser, or `LISTEN_ERRORS_MAX` (5) other errors in a row: the
+  switch goes off and the bubble says why. A session that ends under `LISTEN_MIN_SESSION_MS`
+  (500 ms) is followed by a 1 s wait, so a recogniser that fails at once does not spin. Nothing
+  starts a download (`createOnDeviceSpeechRecognizer` only, as in phase 8).
+- **Steering** (`FreefallService.steer`). The bubble shows the addition, `stopNow` stops the task
+  (and answers a pill or a question no), then the service waits up to `STEER_WAIT_MS` (10 s) for
+  the brain to say Paused, and gives one new task in the stopped task's mode and scope: its text
+  is the first request, "The user added while this was running:", and every addition since,
+  newest last (`steered`). A Stop while it waits drops the steer. A task that does not stop in
+  time drops it too, and the bubble says "The task did not stop in time, so what you added was
+  not given. Say it again." `ponytail:` the model starts again from the screen as it is now;
+  upstream's `add_utterance` would steer inside the brain.
+- **Memory** (`Remembered`, rule 14). The service keeps the last 10 messages given (typed tasks,
+  spoken tasks, each steer's addition) in a list in memory. Before each task's text, `Session`
+  sends them as `memory.set`: "What the user asked Freefall before, oldest first:" and one "- "
+  line each; the oldest go first when the text would pass the brain's 2000 characters, and the
+  newest alone is cut from its start. A message is added once its task went to the brain, so a
+  task's memory holds the ones before it. The brain's memory hint says "from the user's phone" in
+  an Android session and "Mac" in every other, word for word as before. **Forget** clears the
+  list and sends an empty `memory.set` to an open session at once.
+- **In the app** (`MainActivity`, Voice). "Keep listening", off by default. The first time it is
+  turned on, the plan's text shows (with one sentence added: "Typed tasks are remembered too.")
+  with **Yes, keep listening** and **No**; the yes is stored and the switch stays off without it.
+  The work word and the stop word, with **Save words**: a word needs a letter, and the two must
+  differ after `norm` ("Free fall" and "freefall" are one word). "Try your words": while this
+  screen shows, the loop's sentences are shown here with what they would do ("Heard: “…”. That
+  starts the task “…”.") and nothing acts. "Freefall remembers": the list and **Forget**. The
+  task box has its own "Keep listening" switch once the yes was given.
+
+### Where phase 12 differs from PLAN-v2.md
+
+- **The open cells of step 1's table**, read as the supervisor asked: idle, the stop word or a stop
+  phrase does nothing; working, the work word alone does nothing; the work word inside the
+  sentence or inside a longer word is not the word; "freefall, stop that and open the clock" while
+  working is a steer (only the stop word alone, or an exact stop phrase, stops).
+- **A steer while the pill is up** answers the pill no and then starts the new task.
+- **"Try your words" shows what a sentence would do**, not only the sentence, and acts on nothing
+  while it shows: picking words should not start tasks.
+- **The consent text has one more sentence**, "Typed tasks are remembered too.", since the plan's
+  text names only what is said and step 4 remembers typed tasks.
+- **The loop also wakes on `SCREEN_ON`**: with no lock screen, `USER_PRESENT` comes 12 ms after it
+  anyway (measured), and with a lock `mayListen` waits for the unlock.
+- **The consent question closes the loop's microphone; the pill does not.** The question is
+  answered by touch alone and no stop is meant there; the pill must be stoppable by voice.
+- **A session that ends under 500 ms waits 1 s** before the next one, and the loop looks again
+  every 2 s while it may not listen: the plan's "try again at once" with a floor.
+- **The test that a steer waits for the task to end** checks the order (Stop, then one new task
+  with both texts) but not the wait itself: with the wait taken out the test still passed, because
+  the fake brain is idle by the time the new task is given. The wait is pinned by the code and by
+  the measurement under "Device facts".
+
+### Known limits (phase 12)
+
+- **Words said between two sessions are lost** (a few milliseconds on the emulator; on a phone,
+  unknown). `ponytail:` upgrade: one long session with `RecognizerIntent.EXTRA_SEGMENTED_SESSION`.
+- **Each new session may make a sound** on some phones. Not measurable here (the emulator has no
+  sound); step 6 below asks the user.
+- **Anyone near the phone can give a task** with the work word. Risky steps still ask on the screen,
+  by touch, and voice can never answer yes.
+- **A steer starts over.** The model sees the screen as it is after the stop, with the first
+  request and the addition, and may repeat steps already done.
+- **The phone's recogniser decides how the words are written**: "free fall", "Freefall", "3fall".
+  The first two are the word; anything else is not. "Try your words" shows what the phone hears.
+- **The screen timing out still ends listening**, and a task keeps running with the screen off
+  (measured, "Device facts"; this corrects phase 11's "rule 11 stops everything"). Freefall does not
+  keep the screen on.
+- **Battery.** The microphone and the recogniser run the whole time the screen is on. Not measured.
+- **Memory is per process.** When Android stops Freefall's service, the list is gone, as rule 14
+  asks.
+- **Nothing was tried with real speech or on a real phone.** Every test uses a fake recogniser; the
+  real one ran on the emulator in airplane mode, where it hears silence.
+
+### By the user, on their phone
+
+1. Under Voice, turn "Keep listening" on and press **Yes, keep listening**. Android's microphone dot
+   shows, and the bubble says "Idle · listening".
+2. Over the home screen say "freefall, open the clock": the bubble shows "open the clock" and the
+   task runs (in the mode last picked in the box).
+3. While it works, say "stop": Paused, and no further step.
+4. Start it again, and while it works say "freefall, make it 6 instead": the task stops and starts
+   again with both sentences.
+5. Say something without the word: nothing happens. Then say "freefall" alone: the sentence before
+   becomes the task.
+6. Lock the phone and unlock it: the microphone dot goes, and comes back after the unlock.
+7. **Note whether the phone makes a sound each time listening restarts** (every few seconds while
+   it is quiet). If it does, say so: the long session above is the first thing to try.
+8. **On an Honor** (advice to check on the phone, not verified): Settings, Apps, App launch,
+   Freefall, manage manually, with everything allowed, or the system may switch the service off.
+   What to look for: the bubble gone after a while with the screen off, or "Freefall's service is
+   off" in the app. The "Try your words" line in the app shows what the phone heard.
 
 ## Test emulator
 
@@ -2394,6 +2594,48 @@ logcat was kept):
 - **The modes:** Background `bad_command: hold and release need Drive mode`; Guide `bad_command:
   guide mode never acts`; Dry-run planned `hold 499 1412` and touched nothing.
 
+### Keep listening (phase 12, emulator-5584, Android 16)
+
+Temporary probe tests (21 Dec 2026, deleted afterwards) and a run by hand of the release build.
+The real recogniser was opened only in airplane mode; it hears silence there (the emulator has no
+sound), so every session ended with error 7 (nothing heard). For the screen-timeout probes the
+emulator's "stay awake while charging" was set to 0 and the screen timeout to 15 s, and both were
+put back afterwards (1, and 2147483647).
+
+- **Sessions back to back.** With the real recogniser each session lasted 5.0 to 5.15 s and the
+  next one opened 1 to 4 ms after the last closed (`dumpsys audio`: `rec stop`, then `rec start`
+  or `rec update` 2 to 4 ms later, source `VOICE_RECOGNITION`, package `com.google.android.as`).
+  In the run by hand, 2 minutes over the fixture: 20 sessions, one `recogniser error 7` line each
+  in logcat (tag `Freefall`) and nothing else; no heard text is logged.
+- **The screen timeout is not held off.** With the loop's sessions open (fake and real) the screen
+  went off 15,022 ms and 14,120 ms after the last wake. With a Background task running as well
+  (scripted, waits of 5 s) it went off after 15,019 ms.
+- **A task goes on with the screen off.** That task was still Working, with Stop shown, 3 s after
+  the screen came back. Rule 11 stops gestures and frames, not the task. (Phase 11's known limit
+  said "rule 11 stops everything"; that was not measured, and it does not.)
+- **The screen going off** closed the session 34 ms after the system reported it (real
+  recogniser); `SCREEN_OFF` came 85 ms after `isInteractive` turned false. No session opened while
+  off (3 s and 5 s watched). In the run by hand, `KEYCODE_SLEEP` closed it within 1.1 s of the
+  command on the host (adb's own time included) and no session opened in the 14.5 s off.
+- **Waking.** With no lock screen, `SCREEN_ON` came and the session reopened in the same
+  millisecond; `USER_PRESENT` came 12 ms later. With a lock screen, `KEYCODE_WAKEUP` gave
+  `SCREEN_ON` only and no session opened while locked (3 s); after `wm dismiss-keyguard`,
+  `USER_PRESENT` came twice (154 and 201 ms) and the first session 991 ms after the dismiss. In
+  the run by hand the session reopened 0.6 s after the wake command.
+- **A call** (`emu gsm call`, airplane mode off, a fake recogniser): the audio mode went to 1
+  (ringtone) and the session closed 1 ms after the mode change; `emu gsm accept` gave mode 2 (in
+  call); `emu gsm cancel` gave mode 0 and a session opened 3 ms later.
+- **A session opened 4 ms after a cancelled one** gave error 11 (server disconnected) once; the
+  loop waited 1 s and the next session opened.
+- **Stop with the real loop on:** Paused 100 ms after the tap returned; the loop went on.
+- **Turning the switch off** in the app closed the session 0.3 s after the tap command; no
+  recording was active afterwards.
+- **The steer's wait** (`STEER_WAIT_MS`, 10 s) is set from these numbers, not measured on a steer:
+  Paused 100 ms after a Stop (above), and phase 11's Stop with a finger held, 0.8 s (2.3 s at
+  most, when the system never answers).
+- **Not measurable here:** whether a session start makes a sound, real words, a real call's
+  audio, and the battery.
+
 ### Commands
 
 ```bash
@@ -2404,12 +2646,14 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 150 tests (review of phase 11): `ActingTest` 52, `AppShellTest` 25,
-`EmbeddedBrainTest` 4, `OverlayTest` 25, `SeeingTest` 26, `VoiceTest` 18. (Gradle's own last line
-says 152: it counts the two skipped tests twice.) It runs with the system's animations off
+The suite is 160 tests (phase 12): `ActingTest` 52, `AppShellTest` 27,
+`EmbeddedBrainTest` 4, `OverlayTest` 25, `SeeingTest` 26, `VoiceTest` 26. (Gradle's own last line
+says 162: it counts the two skipped tests twice.) It runs with the system's animations off
 (`animationsDisabled = true` in `app/build.gradle.kts`), and a phone has them on: a test of
 anything an animation could change turns them on for itself, as
-`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 52 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 73 tests. A test that needs the microphone permission and does not run in
+`VoiceTest` (which grants it in its setup) fakes `Overlay.micAllowed` with its fake recogniser: the
+classes run in name order on a fresh install, so `AppShellTest` comes first. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of

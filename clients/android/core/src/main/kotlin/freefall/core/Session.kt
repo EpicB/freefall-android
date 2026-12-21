@@ -142,11 +142,20 @@ class Session(
         created
     }
 
-    /** A typed task, or recognised speech with `spoken = true`. Clears a Stop. */
-    suspend fun sendText(text: String, spoken: Boolean = false) = withContext(confined) {
+    /**
+     * A typed task, or recognised speech with `spoken = true`. Clears a Stop. Phase 12: `memory` (the user's last
+     * messages, [Remembered.text]) goes first with `memory.set`, so the brain plans with it; null sends none.
+     */
+    suspend fun sendText(text: String, spoken: Boolean = false, memory: String? = null) = withContext(confined) {
         check(consented && !closed) { "no open session" }
         stopped = false
+        if (memory != null) send("memory.set", MemorySet.serializer(), MemorySet(memory.takeLast(Remembered.MAX_CHARS)))
         send("input.text.append", InputTextAppend.serializer(), InputTextAppend(text, spoken.takeIf { it }))
+    }
+
+    /** Phase 12: Forget while a session is open: "" clears the brain's copy at once. Nothing when no session is open. */
+    suspend fun setMemory(text: String) = withContext(confined) {
+        if (consented && !closed) send("memory.set", MemorySet.serializer(), MemorySet(text.takeLast(Remembered.MAX_CHARS)))
     }
 
     /**

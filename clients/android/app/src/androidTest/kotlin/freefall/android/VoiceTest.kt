@@ -53,6 +53,7 @@ class VoiceTest {
     private val ov get() = s.overlay!!
     private val ctx = InstrumentationRegistry.getInstrumentation().targetContext
     private lateinit var realMic: () -> Boolean
+    private lateinit var realCall: () -> Boolean
 
     companion object {
         @JvmStatic @AfterClass fun restore() = Device.restoreSettings()
@@ -82,9 +83,12 @@ class VoiceTest {
     private class Mouth : Speaker {
         val said: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val silenced = AtomicInteger()
+        /** Phase 12: speaking now, as far as the listening loop can tell. */
+        @Volatile var speaking = false
         override fun speak(text: String) { said += text }
         override fun silence() { silenced.incrementAndGet() }
         override fun close() {}
+        override fun lastSpoke() = if (speaking) android.os.SystemClock.elapsedRealtime() else 0L
     }
 
     private val mouth = Mouth()
@@ -96,6 +100,9 @@ class VoiceTest {
         Device.onMain { ov.showBubble(true) }
         runBlocking { ov.claimStop() }?.invoke() // an earlier test's Stop is not this test's
         realMic = ov.micAllowed
+        realCall = ov.callOn
+        s.lastTask = null
+        runBlocking { s.forget() } // an earlier test's messages are not this test's
         Device.onMain { ov.speaker = mouth }
         s.hooks = Yes()
     }
@@ -104,6 +111,7 @@ class VoiceTest {
         // A test that failed can leave the recogniser open, and the next test's listen() would then be
         // refused for that alone (seen: a broken rule-11 check passed the locked test this way).
         try {
+            listeningOff()
             Device.onMain { ov.stopNow() }
             waitFor("listening closed", 5_000) { main { !ov.hearing }.takeIf { it } }
         } finally {
@@ -111,7 +119,8 @@ class VoiceTest {
             runBlocking { s.shutdown() }
             s.brainConfig = "{}"
             s.hooks = ov
-            Device.onMain { ov.recogniser = AndroidRecogniser(s); ov.speaker = null; ov.micAllowed = realMic }
+            Device.onMain { ov.recogniser = AndroidRecogniser(s); ov.speaker = null; ov.micAllowed = realMic; ov.callOn = realCall; ov.tryWords = null }
+            runBlocking { s.forget() }
             Device.clearAppData(ctx)
             Device.home()
         }
@@ -131,6 +140,43 @@ class VoiceTest {
     private fun caption() = main { ov.caption }
 
     private fun ear(e: Ear) = e.also { Device.onMain { ov.recogniser = it } }
+
+    /** Phase 12: Keep listening on (the yes given) with the fake `e`, set before the switch goes on. */
+    private fun keepListening(e: Ear): Ear {
+        ear(e)
+        Settings(ctx).listenAccepted = true
+        Settings(ctx).alwaysListen = true
+        ov.keepListening()
+        return e
+    }
+
+    /** Phase 12: the stored switch off, and the loop's microphone closed. */
+    private fun listeningOff() {
+        Settings(ctx).alwaysListen = false
+        ov.keepListening()
+        waitFor("the loop's microphone closed", 5_000) { (!main { ov.loopOpen }).takeIf { it } }
+    }
+
+    /** The loop has opened `n` sessions (each earlier one's sentence handled: the loop is one session after the other). */
+    private fun sessions(e: Ear, n: Int, ms: Long = 15_000) = waitFor("$n sessions", ms) { e.opened.get().takeIf { it >= n } }
+
+    /** No new session for `ms`. */
+    private fun noSession(e: Ear, why: String, ms: Long = 3_000) {
+        val n = e.opened.get()
+        Thread.sleep(ms)
+        assertEquals("a session opened $why", n, e.opened.get())
+        assertFalse("the microphone is open $why", e.open.get())
+    }
+
+    /** Files under the app's whole data directory that hold `text` (as AppShellTest's rule 14 test). */
+    private fun filesHolding(text: String): List<String> {
+        val needle = text.toByteArray()
+        return java.io.File(ctx.applicationInfo.dataDir).walkTopDown().filter { it.isFile && it.canRead() }
+            .filter { f -> runCatching { String(f.readBytes(), Charsets.ISO_8859_1).contains(String(needle, Charsets.ISO_8859_1)) }.getOrDefault(false) }
+            .map { it.path }.toList()
+    }
+
+    private fun inLogcat(text: String) = shell("logcat -d").contains(text)
 
     /** A real touch held still on the bubble for `ms`, through the input system. */
     private fun hold(ms: Long) {
@@ -257,7 +303,10 @@ class VoiceTest {
         Unit
     }
 
-    /** A spoken "stop" while a scripted task runs goes to its session: the brain stops it, and no later command acts. */
+    /**
+     * A spoken "stop" while a scripted task runs stops it: phase 12 makes it the client's own Stop (the route's
+     * table), with no text to the busy brain. No new task starts, and no later command acts.
+     */
     @Test fun aSpokenStopStopsTheRunningTask() = scripted("wait 4000\ntype #1 \"Jev\"\npress #2\n---\ndone \"found\"") {
         val t = default()
         Settings(ctx).mode = Mode.Background
@@ -504,6 +553,160 @@ class VoiceTest {
             shell("locksettings set-disabled true")
             awake()
         }
+    }
+
+    // ---- keep listening (phase 12) -------------------------------------------------------
+
+    /**
+     * Rule 13 and the switch: the loop listens only with the switch on and its yes given, the screen on and
+     * unlocked and the task box closed; it listens again after unlock, and not at all once the switch is off.
+     */
+    @Test fun rule13_theLoopListensOnlyWhileTheScreenIsOnUnlockedAndTheBoxClosed() {
+        default()
+        val power = s.getSystemService(PowerManager::class.java)
+        val e = ear(Ear(endMs = 600))
+        Settings(ctx).alwaysListen = true
+        ov.keepListening()
+        noSession(e, "without the yes")
+        keepListening(e)
+        sessions(e, 2)
+        assertTrue(title(), title().endsWith("· listening"))
+        // The box is for typing.
+        Device.onMain { ov.openBox() }
+        waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+        noSession(e, "with the box open")
+        Device.onMain { ov.closeBox() }
+        sessions(e, e.opened.get() + 1)
+        try {
+            shell("locksettings set-disabled false")
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("screen off", 10_000) { (!power.isInteractive).takeIf { it } }
+            noSession(e, "with the screen off")
+            shell("input keyevent KEYCODE_WAKEUP")
+            waitFor("screen on and locked", 10_000) { (power.isInteractive && s.getSystemService(android.app.KeyguardManager::class.java).isKeyguardLocked).takeIf { it } }
+            noSession(e, "while locked")
+            val n = e.opened.get()
+            shell("locksettings set-disabled true")
+            awake()
+            sessions(e, n + 1, 10_000)
+        } finally {
+            shell("locksettings set-disabled true")
+            awake()
+        }
+        listeningOff()
+        noSession(e, "with the switch off")
+        assertFalse(title(), title().contains("listening"))
+    }
+
+    /** Rule 13: a call (any audio mode but normal, through the hook) closes the loop's microphone at once; a hold is refused; after it, listening again. */
+    @Test fun rule13_aCallClosesTheMicrophone() {
+        default()
+        val e = keepListening(Ear(endMs = 30_000))
+        waitFor("the loop's microphone open", 5_000) { e.open.get().takeIf { it } }
+        Device.onMain { ov.callOn = { true } }
+        ov.modeChanged()
+        waitFor("the session closed", 5_000) { e.cancelled.get().takeIf { it } }
+        noSession(e, "during a call")
+        assertFalse("a hold listened during a call", main { ov.listen(held = false) })
+        Device.onMain { ov.callOn = { false } }
+        ov.modeChanged()
+        sessions(e, 2, 5_000)
+    }
+
+    /** Rule 13: with the confirmation pill up, "allow" and "yes" change nothing; the stop word answers it no. */
+    @Test fun rule13_withThePillUpVoiceCanStopAndNeverApprove() = withScope { scope ->
+        default()
+        val pill = scope.async { ov.confirm("Press Search", 60.0) }
+        waitFor("the pill", 10_000) { main { ov.pill }?.takeIf { up(it.root) } }
+        val e = keepListening(Ear("allow", "yes", "stop", endMs = 600))
+        sessions(e, 3)
+        assertFalse("speech answered the pill", pill.isCompleted)
+        assertFalse("the stop word did not answer no", runBlocking { withTimeout(5_000) { pill.await() } })
+        assertNull("a task started", s.lastTask)
+    }
+
+    /** While Freefall speaks only a stop counts, and what it heard then is not kept as the sentence before. */
+    @Test fun whileFreefallSpeaksOnlyTheStopWordActs() {
+        default()
+        val release = runBlocking { ov.claimStop() }!!
+        try {
+            mouth.speaking = true
+            val n = mouth.silenced.get()
+            val e = keepListening(Ear("freefall, open the clock", "open the clock", "stop", endMs = 600))
+            sessions(e, 4)
+            assertEquals("only the stop acted", n + 1, mouth.silenced.get())
+            assertNull("a task started from what was heard while Freefall spoke", s.lastTask)
+            assertFalse(caption() == "open the clock")
+        } finally {
+            release()
+        }
+        mouth.speaking = false
+        Thread.sleep(Tuning.SPEAK_GUARD_MS)
+        ear(Ear("freefall", endMs = 600))
+        assertEquals(Overlay.SAY_WHAT, waitFor("the hint", 10_000) { caption()?.takeIf { it == Overlay.SAY_WHAT } })
+        assertNull(s.lastTask)
+    }
+
+    /** A hold takes the microphone from the loop (its session closes first) and gives it back. */
+    @Test fun aHoldWorksWithTheLoopOn() {
+        default()
+        val e = keepListening(Ear(endMs = 30_000))
+        waitFor("the loop's microphone open", 5_000) { e.open.get().takeIf { it } }
+        val held = thread { hold(1_500) }
+        waitFor("Listening", 5_000) { title().takeIf { it == "Listening" } }
+        assertTrue("the loop's session is still open", e.cancelled.get())
+        assertEquals(2, e.opened.get())
+        held.join()
+        assertEquals(Overlay.NOTHING_HEARD, waitFor("the caption", 5_000) { caption() })
+        sessions(e, 3, 5_000)
+    }
+
+    /** A lone work word: the sentence heard before it is the task (Dry-run here), and it is remembered. */
+    @Test fun aLoneWorkWordGivesTheSentenceBefore() {
+        default()
+        s.brainConfig = brainConfig("fake:demo")
+        keepListening(Ear("search for Jev", "Freefall!", endMs = 600))
+        val rec = waitFor("the task", 30_000) { s.lastTask?.text() }
+        assertTrue(rec, rec.startsWith("Freefall 0.2, dry-run, Whole phone\nRequest: search for Jev\n"))
+        waitFor("remembered", 30_000) { s.memory.all().takeIf { it == listOf("search for Jev") } }
+    }
+
+    /**
+     * Rule 12: speech not said to Freefall (no word, the word in the middle or inside a longer word) starts
+     * nothing, is not shown, and is in no file of the app and not in the system log.
+     */
+    @Test fun rule12_speechNotSaidToFreefallStartsNothingAndIsKeptNowhere() {
+        default()
+        val word = "quo" + (1..6).map { ('a'..'z').random() }.joinToString("")
+        val e = keepListening(Ear("please open the $word list", "the $word thing freefall said", "freefallish $word", endMs = 600))
+        sessions(e, 4)
+        assertNull("a task started", s.lastTask)
+        assertEquals(0, (s.hooks as Yes).asked.get())
+        assertTrue(s.memory.all().isEmpty())
+        val shown = main { listOf(ov.bubble.title.text, ov.bubble.step.text, ov.bubble.caption.text, ov.bubble.info.contentDescription).joinToString() }
+        assertFalse("overheard speech is shown: $shown", word in shown)
+        listeningOff()
+        assertTrue("'$word' is in ${filesHolding(word)}", filesHolding(word).isEmpty())
+        assertFalse("'$word' is in logcat", inLogcat(word))
+    }
+
+    /**
+     * Phase 12, a steer by voice with the embedded brain: said while a task runs, it stops the task, waits for it
+     * to end, then starts one task in the same mode and scope with both texts. Both are remembered.
+     */
+    @Test fun aSpokenSteerStopsTheTaskAndStartsOneWithBoth() = scripted("wait 4000\ntype #1 \"Jev\"\npress #2\n---\ndone \"found\"") {
+        default()
+        Settings(ctx).mode = Mode.Background
+        val seen = s.hooks as Yes
+        ear(Ear("search for Jev", "make it Jo instead"))
+        hold(1_000)
+        waitFor("working", 20_000) { seen.labels.takeIf { "Working" in it } }
+        Settings(ctx).mode = Mode.DryRun // the steer keeps the running task's mode
+        hold(1_000)
+        val rec = waitFor("the steer's task", 30_000) { s.lastTask?.text()?.takeIf { "The user added" in it } }
+        assertTrue(rec, rec.startsWith("Freefall 0.2, background, This app\nRequest: search for Jev\nThe user added while this was running:\nmake it Jo instead\n"))
+        assertTrue("no stop before the steer: ${seen.labels}", "Paused" in seen.labels)
+        assertEquals(listOf("search for Jev", "make it Jo instead"), waitFor("remembered", 10_000) { s.memory.all().takeIf { it.size == 2 } })
     }
 
     // ---- spoken replies -------------------------------------------------------------------

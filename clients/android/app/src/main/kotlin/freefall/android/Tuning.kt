@@ -189,4 +189,20 @@ object Tuning {
     const val LISTEN_MAX_MS = 15_000L
     /** After the user lets go, or after [LISTEN_MAX_MS], the recogniser has this long to give its text; then nothing was heard. */
     const val RESULT_WAIT_MS = 3_000L
+
+    // ---- keep listening (Phase 12) ----
+    /** A sentence not said to Freefall is kept this long, in memory only, as "the sentence before" a lone work word. */
+    const val BEFORE_WORD_MS = 20_000L
+    /** While Freefall speaks, and this long after, only a stop counts: it must not obey its own voice. */
+    const val SPEAK_GUARD_MS = 700L
+    /** This many failed sessions in a row switch Keep listening off. */
+    const val LISTEN_ERRORS_MAX = 5
+    /** The wait after a busy recogniser, and after a session that ended at once, before the next session. */
+    const val LISTEN_RETRY_MS = 1_000L
+    /** A session shorter than this counts as ended at once (the loop then waits [LISTEN_RETRY_MS]). */
+    const val LISTEN_MIN_SESSION_MS = 500L
+    /** While the microphone may not open, the loop looks again this often, and at once on a wake (screen, call, switch). */
+    const val LOOP_CHECK_MS = 2_000L
+    /** A steer waits this long for the running task to stop; then the steer is dropped and the bubble says so. */
+    const val STEER_WAIT_MS = 10_000L
 }

@@ -840,6 +840,93 @@ class AppShellTest {
         }
     }
 
+    /**
+     * Rule 14, phase 12: the messages Freefall remembers (typed tasks here) are in the service's memory only: in
+     * no file of the app and not in the system log. The app's screen lists them, and Forget clears them.
+     */
+    @Test fun rule14_rememberedMessagesAreInMemoryOnlyAndForgetClearsThem() = withScope { scope ->
+        default()
+        runBlocking { s.forget() }
+        s.brainConfig = brainConfig("fake:demo")
+        val first = "find the $RUN_WORD folder"; val second = "now the same for $LAST_TYPED"
+        for (m in listOf(first, second)) {
+            val call = scope.async { s.task(m, Mode.DryRun) }
+            val until = System.currentTimeMillis() + 30_000
+            while (!call.isCompleted && System.currentTimeMillis() < until) {
+                main { ov.question }?.let { tap(it.allow); Thread.sleep(1_000) }
+                Thread.sleep(200)
+            }
+            call.within(1_000)
+        }
+        assertEquals(listOf(first, second), s.memory.all())
+        runBlocking { s.shutdown() }
+        for (w in listOf(first, second)) {
+            assertTrue("'$w' is in ${filesHolding(w)}", filesHolding(w).isEmpty())
+            assertFalse("'$w' is in logcat", inLogcat(w))
+        }
+        val a = app()
+        assertEquals("\u2022 $first\n\u2022 $second", main { a.remembered!!.text.toString() })
+        tapButton(a, "Forget")
+        waitFor("forgotten", 5_000) { main { a.remembered!!.text.toString() }.takeIf { it == "Nothing." } }
+        assertTrue(s.memory.all().isEmpty())
+    }
+
+    /**
+     * Phase 12: Keep listening goes on only after the yes to its text, which says that the last 10 messages go to
+     * the model provider; once given, the switch and the task box's quick switch turn it on and off. The two words
+     * are checked before they are kept. A fake recogniser listens: never the real one in a kept test.
+     */
+    @Test fun keepListeningNeedsTheYesAndTheWordsAreChecked() {
+        // The fake needs no microphone: the suite runs this class before VoiceTest, which grants it.
+        val realMic = ov.micAllowed
+        Device.onMain { ov.micAllowed = { true }; ov.recogniser = object : freefall.core.Recogniser {
+            override fun available() = true
+            override suspend fun listen(enough: kotlinx.coroutines.Deferred<Unit>): String { kotlinx.coroutines.delay(500); return "" }
+        } }
+        try {
+            val a = app()
+            val sw = main { a.listenSwitch!! }
+            assertFalse(main { sw.isChecked })
+            Device.onMain { sw.performClick() }
+            assertFalse("on without the yes", main { sw.isChecked } || Settings(ctx).alwaysListen)
+            assertEquals(View.VISIBLE, main { a.listenConsent!!.visibility })
+            assertTrue(MainActivity.LISTEN_TEXT.contains("goes to your model provider, together with the last 10 things you asked it") &&
+                MainActivity.LISTEN_TEXT.contains("Typed tasks are remembered too."))
+            Device.onMain { a.listenYes!!.performClick() }
+            assertTrue(main { sw.isChecked } && Settings(ctx).alwaysListen && Settings(ctx).listenAccepted)
+            waitFor("the loop's microphone open", 5_000) { main { ov.loopOpen }.takeIf { it } }
+            Device.onMain { sw.performClick() }
+            assertFalse(Settings(ctx).alwaysListen)
+            waitFor("the loop's microphone closed", 5_000) { (!main { ov.loopOpen }).takeIf { it } }
+            Device.onMain { sw.performClick() } // the yes is kept: on at once
+            assertTrue(main { sw.isChecked } && Settings(ctx).alwaysListen)
+            // The words.
+            fun save(work: String, stop: String): String { Device.onMain { a.workWord!!.setText(work); a.stopWord!!.setText(stop); a.saveWords!!.performClick() }; return main { a.wordsNote!!.text.toString() } }
+            assertEquals("A word cannot be empty.", save("", "stop"))
+            assertEquals("A word needs at least one letter.", save("freefall", "123"))
+            assertEquals("The two words must differ.", save("Stop!", "stop"))
+            assertEquals(freefall.core.Words(), Settings(ctx).words)
+            assertEquals("Saved.", save("computer", "halt"))
+            assertEquals(freefall.core.Words("computer", "halt"), Settings(ctx).words)
+            scenario?.close(); scenario = null
+            // The task box's quick switch, once the yes was given.
+            default()
+            Device.onMain { ov.openBox() }
+            val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+            val quick = box.listen!!
+            assertTrue(main { quick.isChecked })
+            Device.onMain { quick.performClick() }
+            assertFalse(Settings(ctx).alwaysListen)
+            waitFor("the loop's microphone closed", 5_000) { (!main { ov.loopOpen }).takeIf { it } }
+            Device.onMain { ov.closeBox() }
+        } finally {
+            Settings(ctx).alwaysListen = false
+            ov.keepListening()
+            waitFor("the loop's microphone closed", 5_000) { (!main { ov.loopOpen }).takeIf { it } }
+            Device.onMain { ov.recogniser = AndroidRecogniser(s); ov.micAllowed = realMic }
+        }
+    }
+
     private fun tapButton(a: MainActivity, label: String) = Device.onMain {
         val found = arrayListOf<View>()
         a.window.decorView.findViewsWithText(found, label, View.FIND_VIEWS_WITH_TEXT)

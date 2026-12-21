@@ -6,7 +6,9 @@ import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import android.util.Log
 import freefall.core.Recogniser
@@ -41,6 +43,9 @@ class AndroidRecogniser(private val ctx: Context) : Recogniser {
                     Log.i(TAG, "recogniser error $error")
                     when (error) {
                         SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> heard.complete("")
+                        // Phase 12: a passing trouble; the listening loop waits and tries again.
+                        SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_TOO_MANY_REQUESTS,
+                        SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> heard.completeExceptionally(VoiceOff(errorText(error), retry = true))
                         else -> heard.completeExceptionally(VoiceOff(errorText(error)))
                     }
                 }
@@ -87,6 +92,11 @@ interface Speaker {
     /** Stops speaking at once (Stop, a new hold). */
     fun silence()
     fun close()
+    /**
+     * Phase 12: when it last spoke ([SystemClock.elapsedRealtime]): now while it speaks, 0 if never. The listening
+     * loop takes a sentence heard while it spoke, or within [Tuning.SPEAK_GUARD_MS] after, as possibly its own voice.
+     */
+    fun lastSpoke(): Long = 0L
 }
 
 /**
@@ -97,6 +107,7 @@ interface Speaker {
 class AndroidSpeaker(ctx: Context) : Speaker {
     @Volatile private var ready = false
     @Volatile private var early: String? = null
+    @Volatile private var doneAt = 0L
     private lateinit var tts: TextToSpeech
 
     init {
@@ -104,13 +115,21 @@ class AndroidSpeaker(ctx: Context) : Speaker {
             val v = if (status == TextToSpeech.SUCCESS) offlineVoice(tts.voices, Locale.getDefault()) else null
             // setVoice can fail, and the engine's own default voice may be a network one: then nothing is spoken (rule 3).
             if (v == null || tts.setVoice(v) != TextToSpeech.SUCCESS) { Log.i("Freefall", "no offline voice: replies are not spoken"); return@TextToSpeech }
+            tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(id: String?) { doneAt = SystemClock.elapsedRealtime() }
+                override fun onDone(id: String?) { doneAt = SystemClock.elapsedRealtime() }
+                override fun onStop(id: String?, interrupted: Boolean) { doneAt = SystemClock.elapsedRealtime() }
+                @Deprecated("the old form, still abstract") override fun onError(id: String?) { doneAt = SystemClock.elapsedRealtime() }
+            })
             ready = true
             early?.let(::speak); early = null
         }
     }
 
-    override fun speak(text: String) { if (ready) tts.speak(text, TextToSpeech.QUEUE_ADD, null, null) else early = text }
-    override fun silence() { early = null; if (ready) tts.stop() }
+    // An utterance id, so the progress listener hears of it.
+    override fun speak(text: String) { doneAt = SystemClock.elapsedRealtime(); if (ready) tts.speak(text, TextToSpeech.QUEUE_ADD, null, "say") else early = text }
+    override fun silence() { early = null; if (ready) { tts.stop(); doneAt = SystemClock.elapsedRealtime() } }
+    override fun lastSpoke(): Long = if (ready && tts.isSpeaking || early != null) SystemClock.elapsedRealtime() else doneAt
     override fun close() { ready = false; tts.shutdown() }
 }
 

@@ -154,7 +154,8 @@ interface Recogniser {
 }
 
 /** Listening is not possible now; the message is a plain sentence for the user. */
-class VoiceOff(message: String) : Exception(message)
+/** Phase 12: `retry` is a passing trouble (the recogniser is busy): the listening loop waits and tries again. */
+class VoiceOff(message: String, val retry: Boolean = false) : Exception(message)
 
 // ---- transport -------------------------------------------------------------
 

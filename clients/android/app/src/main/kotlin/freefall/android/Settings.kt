@@ -57,6 +57,24 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("speakReplies", false)
         set(v) { prefs.edit().putBoolean("speakReplies", v).apply() }
 
+    /**
+     * Phase 12: "Keep listening". The loop runs only while this and [listenAccepted] are both on, also after the
+     * service or the phone restarts. The words are settings; nothing heard is ever stored here (rule 12).
+     */
+    var alwaysListen: Boolean
+        get() = prefs.getBoolean("alwaysListen", false)
+        set(v) { prefs.edit().putBoolean("alwaysListen", v).apply() }
+
+    /** Phase 12: the user said yes to the "Keep listening" text. */
+    var listenAccepted: Boolean
+        get() = prefs.getBoolean("listenAccepted", false)
+        set(v) { prefs.edit().putBoolean("listenAccepted", v).apply() }
+
+    /** Phase 12: the work word and the stop word, checked by [freefall.core.Words.refusal] before they are set. */
+    var words: freefall.core.Words
+        get() = freefall.core.Words(prefs.getString("workWord", null) ?: freefall.core.Words.WORK_WORD, prefs.getString("stopWord", null) ?: freefall.core.Words.STOP_WORD)
+        set(v) { require(freefall.core.Words.refusal(v.work, v.stop) == null); prefs.edit().putString("workWord", v.work.trim()).putString("stopWord", v.stop.trim()).apply() }
+
     /** Phase 10: the longest a task may run, in minutes, one of [TASK_MINUTES]. */
     var longestTask: Int
         get() = prefs.getInt("longestTask", 5).takeIf { it in TASK_MINUTES } ?: 5

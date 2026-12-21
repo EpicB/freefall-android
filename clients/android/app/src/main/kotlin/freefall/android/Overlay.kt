@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -43,12 +44,15 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
 import freefall.core.Gesture
+import freefall.core.Heard
 import freefall.core.Hooks
 import freefall.core.Ink
 import freefall.core.Mode
 import freefall.core.Recogniser
 import freefall.core.TaskUpdated
 import freefall.core.VoiceOff
+import freefall.core.route
+import freefall.core.steered
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
@@ -67,6 +71,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -308,8 +315,11 @@ class Overlay(
         render()
         scope.launch { for (m in inks) draw(m) }
         scope.launch { recheck() }
-        // Rule 11: listening under way ends when the screen goes off.
-        service.registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED)
+        // Rule 11: listening under way ends when the screen goes off. Phase 12: the loop comes back on and after unlock.
+        service.registerReceiver(screen, IntentFilter(Intent.ACTION_SCREEN_OFF).apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_USER_PRESENT) }, Context.RECEIVER_NOT_EXPORTED)
+        // Rule 13: a call closes the microphone at once.
+        audio.addOnModeChangedListener(service.mainExecutor, modes)
+        keepListening()
     }
 
     /** Main thread (onDestroy, or a test replacing this overlay): every window down, every pending task() cancelled. */
@@ -324,7 +334,8 @@ class Overlay(
         box = null; pill = null; question = null
         asking?.complete(false)
         publish()
-        runCatching { service.unregisterReceiver(screenOff) }
+        runCatching { service.unregisterReceiver(screen) }
+        runCatching { audio.removeOnModeChangedListener(modes) }
         speaker?.close(); speaker = null
     }
 
@@ -384,7 +395,7 @@ class Overlay(
     /** Main thread: the window as the state, the claims and [bubbleOn] want it. Throws nothing. */
     private fun render() {
         val b = bubble
-        b.title.text = if (hearing) "Listening" else state.name
+        b.title.text = if (hearing) "Listening" else if (loopOpen) "${state.name} · listening" else state.name
         // With no task running, the step line names the mode a spoken task will use (display only: [step] stays null).
         // It stays while the user holds the bubble to speak: that is when it matters, and the bubble keeps its size.
         val shownStep = step ?: if (state in IDLE) "Spoken tasks: ${Settings(service).mode.let { if (it == Mode.DryRun) "Dry-run" else it.name }}" else null
@@ -478,8 +489,11 @@ class Overlay(
     private var letGo: CompletableDeferred<Unit>? = null
     @Volatile private var listening: Job? = null
 
-    private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) { listening?.cancel() }
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.action == Intent.ACTION_SCREEN_OFF) { listening?.cancel(); session?.cancel() }
+            wake.trySend(Unit)
+        }
     }
 
     /**
@@ -492,8 +506,8 @@ class Overlay(
         // Speech answers no question (rules 6 and 3), and the box is for typing: while one is up a hold does nothing.
         if (pill != null || question != null || box != null) return false
         speaker?.silence()
-        // Rule 11: never while the phone is locked or the screen is off.
-        if (!service.screenUsable()) return false
+        // Rule 11: never while the phone is locked or the screen is off. Rule 13: nor while a call is on.
+        if (!service.screenUsable() || callOn()) return false
         val off = when {
             !recogniser.available() -> AndroidRecogniser.NO_RECOGNISER
             !micAllowed() -> AndroidRecogniser.NO_MIC
@@ -506,8 +520,11 @@ class Overlay(
         caption = null
         render()
         val ear = recogniser
+        // The hold takes the microphone from the listening loop, which waits until [hearing] is over (Phase 12).
+        val loopEar = session?.also { it.cancel() }
         listening = scope.launch {
             val text = try {
+                loopEar?.join()
                 ear.listen(enough).trim()
             } catch (e: CancellationException) {
                 throw e
@@ -515,16 +532,142 @@ class Overlay(
                 ui { caption = (e as? VoiceOff)?.message ?: "Listening failed."; render() }
                 null
             } finally {
-                ui { hearing = false; if (letGo === enough) letGo = null; render() }
+                ui { hearing = false; if (letGo === enough) letGo = null; render(); wake.trySend(Unit) }
             }
             if (text == null) return@launch
             ui { caption = text.ifEmpty { NOTHING_HEARD }; render() }
             if (text.isEmpty()) return@launch
-            if (service.toRunningTask(text)) return@launch
-            val s = Settings(service)
-            give(text, s.mode, s.thisApp, spoken = true)
+            // Phase 12: the hold addresses Freefall. Idle, a task; working, a stop phrase stops, anything else steers.
+            // Nothing goes to a busy brain: phase 8 sent the text to the running task, which the brain refused unless it was a stop.
+            val working = withContext(Dispatchers.Main) { claims > 0 || pill != null }
+            val r = route(text, working, Settings(service).words, held = true, isStop = stopPhrase(working))
+            withContext(Dispatchers.Main) { act(r) }
         }
         return true
+    }
+
+    /** Upstream's stop phrases, asked only while a task runs: Python never starts for idle speech (rule 12). */
+    private fun stopPhrase(working: Boolean): (String) -> Boolean =
+        if (working) { t -> runCatching { service.isStop(t) }.getOrDefault(false) } else { _ -> false }
+
+    /** Main thread: what a sentence said to Freefall does ([route]). Stop: the user's Stop. Steer: Stop, then the new task. */
+    private fun act(r: Heard) {
+        when (r) {
+            is Heard.Task -> { caption = r.text; render(); Settings(service).let { give(r.text, it.mode, it.thisApp, spoken = true) } }
+            is Heard.Steer -> {
+                caption = r.text; render()
+                stopNow() // the pill and the consent question answer no
+                val j = scope.launch {
+                    val (parts, mode, thisApp) = service.steer(r.text) ?: return@launch
+                    withContext(Dispatchers.Main) { give(steered(parts), mode, thisApp, spoken = true, parts = parts) }
+                }
+                pending += j // a Stop meanwhile drops the steer
+                j.invokeOnCompletion { pending -= j }
+            }
+            Heard.Stop -> stopNow()
+            Heard.Ask -> { caption = SAY_WHAT; render() }
+            Heard.Other, Heard.Drop -> {}
+        }
+    }
+
+    // ---- keep listening (Phase 12) ------------------------------------------------------------
+
+    private val audio = service.getSystemService(AudioManager::class.java)
+    /** A call is on: any audio mode but MODE_NORMAL (rule 13). Tests replace it, as [micAllowed]. */
+    internal var callOn: () -> Boolean = { audio.mode != AudioManager.MODE_NORMAL }
+    private val modes = AudioManager.OnModeChangedListener { modeChanged() }
+    /** Wakes the loop: the switch, the screen, a call, the box or the question closing, a hold ending. */
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    /** The loop, while Keep listening is on. main */
+    private var loop: Job? = null
+    /** The loop's open recogniser session: a hold, the box, the question, the screen going off and a call close it. main */
+    private var session: Job? = null
+    /** The microphone is open for the loop. main */
+    internal var loopOpen = false; private set
+    /**
+     * MainActivity's "Try your words", set while its screen shows: what the loop hears is shown there and acts on
+     * nothing. The one place overheard speech is shown. main
+     */
+    internal var tryWords: ((String) -> Unit)? = null
+    /** The last sentence not said to Freefall, and when: "the sentence before" a lone work word. Memory only (rule 12). main */
+    private var before: Pair<String, Long>? = null
+
+    /** The audio mode changed (a call came or went). Tests call it after changing [callOn]. */
+    internal fun modeChanged() = ui { if (callOn()) session?.cancel(); wake.trySend(Unit) }
+
+    /** Starts or ends the loop as the stored switch and the stored yes say (any thread). */
+    fun keepListening() = ui {
+        val s = Settings(service)
+        if (s.alwaysListen && s.listenAccepted) { if (loop == null) loop = scope.launch(Dispatchers.Main) { listenLoop() } }
+        else { loop?.cancel(); loop = null; before = null }
+        wake.trySend(Unit)
+    }
+
+    /** main: the microphone may open for the loop now (rules 11 and 13; the box is for typing, the question for touch). */
+    private fun mayListen() = !closed && !hearing && box == null && question == null &&
+        service.screenUsable() && !callOn() && micAllowed() && recogniser.available()
+
+    /**
+     * Main thread. One on-device session after another while [mayListen]. ponytail: words said between two sessions are
+     * lost; upgrade: one long session with RecognizerIntent.EXTRA_SEGMENTED_SESSION if the phone's recogniser has it.
+     */
+    private suspend fun listenLoop() {
+        var errors = 0
+        try {
+            while (true) {
+                if (!mayListen()) {
+                    if (loopOpen) { loopOpen = false; render() }
+                    // ponytail: a fixed look again besides the wakes, for what sends none (the microphone allowed, a recogniser installed).
+                    withTimeoutOrNull(Tuning.LOOP_CHECK_MS) { wake.receive() }
+                    continue
+                }
+                val t0 = SystemClock.elapsedRealtime()
+                val ear = recogniser
+                val j = scope.async(Dispatchers.Main) { ear.listen(CompletableDeferred()) }
+                session = j
+                if (!loopOpen) { loopOpen = true; render() }
+                val text = try {
+                    j.await().trim()
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive() // the switch went off; else the session alone was closed
+                    continue
+                } catch (e: Exception) {
+                    val off = e as? VoiceOff
+                    if (off?.retry != true && (++errors >= Tuning.LISTEN_ERRORS_MAX || off?.message in FATAL)) {
+                        Settings(service).alwaysListen = false
+                        loop = null
+                        caption = off?.message ?: "Keep listening is off: listening failed $errors times in a row."
+                        return
+                    }
+                    delay(Tuning.LISTEN_RETRY_MS)
+                    continue
+                } finally {
+                    j.cancel()
+                    withContext(NonCancellable) { j.join() } // the microphone is closed before anything opens it again
+                    if (session === j) session = null
+                }
+                errors = 0
+                if (SystemClock.elapsedRealtime() - t0 < Tuning.LISTEN_MIN_SESSION_MS) delay(Tuning.LISTEN_RETRY_MS)
+                if (text.isNotEmpty()) heard(text, t0)
+            }
+        } finally {
+            loopOpen = false
+            render()
+        }
+    }
+
+    /** Main thread: a sentence from the loop, its session opened at `t0`. Overheard speech is not shown or logged (rule 12). */
+    private suspend fun heard(text: String, t0: Long) {
+        val now = SystemClock.elapsedRealtime()
+        // Said while Freefall spoke, or just after: it may be its own voice, so only a stop counts.
+        val guarded = (speaker?.lastSpoke() ?: 0L).let { it > 0 && it + Tuning.SPEAK_GUARD_MS > t0 }
+        val working = claims > 0 || pill != null
+        val b = before?.takeIf { now - it.second <= Tuning.BEFORE_WORD_MS }?.first
+        val words = Settings(service).words
+        val r = withContext(Dispatchers.Default) { route(text, working, words, guarded = guarded, before = b, isStop = stopPhrase(working)) }
+        if (r == Heard.Other) { if (!guarded) before = text to now } else if (r != Heard.Drop) before = null
+        tryWords?.let { it(tried(text, r)); return }
+        act(r)
     }
 
     // ---- Stop (rule 7) ------------------------------------------------------------------------
@@ -561,6 +704,8 @@ class Overlay(
         // would wait for it. No is the answer, at once (rule 7).
         stopPressed = true
         asking?.complete(false)
+        // Phase 12: and the pill, at once, whoever asked (the session also cancels its question, rule 6).
+        if (Looper.myLooper() == Looper.getMainLooper()) pill?.answer?.complete(false) else ui { pill?.answer?.complete(false) }
         listening?.cancel() // the microphone closes (Phase 8)
         speaker?.silence()
         pending.forEach { it.cancel() }
@@ -572,7 +717,7 @@ class Overlay(
 
     // ---- the task box -------------------------------------------------------------------------
 
-    internal class Box(val root: View, val text: EditText, val modes: Map<Mode, RadioButton>, val whole: RadioButton, val thisApp: RadioButton, val go: Button)
+    internal class Box(val root: View, val text: EditText, val modes: Map<Mode, RadioButton>, val whole: RadioButton, val thisApp: RadioButton, val go: Button, val listen: android.widget.Switch?)
     /** main */
     internal var box: Box? = null; private set
 
@@ -618,7 +763,13 @@ class Overlay(
         modes.getValue(settings.mode).isChecked = true
         lateinit var b: Box
         val go = button("Go", GO) { go(b) }.apply { contentDescription = "Give the task" }
-        b = Box(root, edit, modes, whole, thisApp, go)
+        // Phase 12: the quick "Keep listening" switch, once the user said yes to its text in the app.
+        val listen = if (!settings.listenAccepted) null else android.widget.Switch(service).apply {
+            text = "Keep listening"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
+            minHeight = dp(Tuning.TOUCH_DP); isChecked = settings.alwaysListen
+            setOnCheckedChangeListener { _, on -> Settings(service).alwaysListen = on; keepListening() }
+        }
+        b = Box(root, edit, modes, whole, thisApp, go, listen)
         val buttons = LinearLayout(service).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(go)
@@ -629,11 +780,13 @@ class Overlay(
         content.addView(edit)
         content.addView(modeGroup, spaced())
         content.addView(scopeGroup, spaced())
+        listen?.let { content.addView(it, spaced()) }
         content.addView(buttons, spaced())
         val d = display()
         try {
             // Focusable: it takes the keyboard while it is open, and only then.
             show(root, d.width(), d.height() / 8, 0, WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            session?.cancel() // the box is for typing: the loop's microphone closes (Phase 12)
             // Back closes the box. A window of a service gets Back only through this callback (README, "Device facts").
             root.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { closeBox() }
             box = b
@@ -661,6 +814,7 @@ class Overlay(
         box = null
         service.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(b.text.windowToken, 0)
         hide(b.root)
+        wake.trySend(Unit)
     }
 
     private fun go(b: Box) {
@@ -680,7 +834,7 @@ class Overlay(
      * Gives a task off the main thread, once the box and the keyboard are down. A refusal (no
      * consent, no Stop, no app in front) shows as an error.
      */
-    internal fun give(text: String, mode: Mode, thisApp: Boolean, spoken: Boolean = false): Job {
+    internal fun give(text: String, mode: Mode, thisApp: Boolean, spoken: Boolean = false, parts: List<String> = listOf(text)): Job {
         val j = scope.launch {
             try {
                 withTimeoutOrNull(Tuning.KEYBOARD_GONE_MS) {
@@ -689,7 +843,7 @@ class Overlay(
                 // Drive touches the screen for the user: only with their consent, given in the app.
                 if (mode == Mode.Drive && !service.driveConsent) throw IllegalStateException(DRIVE_OFF)
                 // Background acts only inside one app, whoever asks.
-                service.task(text, mode, thisApp || mode == Mode.Background, service.driveConsent, spoken)
+                service.task(text, mode, thisApp || mode == Mode.Background, service.driveConsent, spoken, parts)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -703,7 +857,7 @@ class Overlay(
 
     // ---- the confirmation pill (rule 6) -------------------------------------------------------
 
-    internal class Pill(val root: View, val allow: Button, val cancel: Button, val tick: Runnable)
+    internal class Pill(val root: View, val allow: Button, val cancel: Button, val tick: Runnable, val answer: CompletableDeferred<Boolean>)
     /** main */
     internal var pill: Pill? = null; private set
     private val pillTurn = Mutex()
@@ -748,7 +902,7 @@ class Overlay(
             }
         }
         tick.run()
-        val p = Pill(root, allow, cancel, tick)
+        val p = Pill(root, allow, cancel, tick, answer)
         try {
             size(root, params(0))
             pillAt(root).let { show(root, it.x, it.y, FLAG_NOT_FOCUSABLE) }
@@ -846,6 +1000,7 @@ class Overlay(
         size(root, params(0), room)
         // Focusable, so Back comes to it (README, "Device facts"); Back is Cancel.
         show(root, questionX(root, room), questionY(root, room), 0, room = room)
+        session?.cancel() // answered by touch only (rule 13): the loop's microphone closes
         root.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { answer.complete(false) }
         question = q
         return q
@@ -874,6 +1029,7 @@ class Overlay(
     private fun closeQuestion(q: Question) {
         hide(q.root)
         if (question === q) question = null
+        wake.trySend(Unit)
     }
 
     // ---- hooks: main-thread state, posted ----------------------------------------------------
@@ -1103,6 +1259,20 @@ class Overlay(
         private const val TAG = "Freefall"
         internal const val DRIVE_OFF = "Drive is off. Turn it on in the Freefall app, under Drive."
         internal const val NOTHING_HEARD = "Nothing heard."
+        /** Phase 12: the work word alone, with no sentence before it. */
+        internal const val SAY_WHAT = "Say your word and then the task, such as: freefall, open the clock."
+        /** Phase 12: errors that switch Keep listening off at once. */
+        private val FATAL = setOf(AndroidRecogniser.NO_MIC, AndroidRecogniser.NO_LANGUAGE, AndroidRecogniser.NO_RECOGNISER)
+
+        /** Phase 12: the "Try your words" line, for the app's own screen only. */
+        internal fun tried(text: String, r: Heard): String = "Heard: \u201c$text\u201d. " + when (r) {
+            is Heard.Task -> "That starts the task \u201c${r.text}\u201d."
+            is Heard.Steer -> "That adds \u201c${r.text}\u201d to the running task."
+            Heard.Stop -> "That stops the running task."
+            Heard.Ask -> "That is your work word alone: the sentence before it would be the task."
+            Heard.Other -> "Not said to Freefall: nothing happens."
+            Heard.Drop -> "Nothing happens now."
+        }
         private const val PANEL = 0xEE202124.toInt()
         private const val GO = 0xFF1A73E8.toInt()
         private const val GREY = 0xFF5F6368.toInt()

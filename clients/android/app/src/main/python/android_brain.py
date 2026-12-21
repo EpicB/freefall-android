@@ -10,6 +10,7 @@ import json
 import os
 import threading
 
+from freefall.audio import utterance
 from freefall.cli import APP_KEYS_ENV, KEY_ENV_FOR, _vendor_has_key
 from freefall.config import load_config
 from freefall.first_model import default_model
@@ -126,3 +127,9 @@ def stop():
         loop.call_soon_threadsafe(loop.stop)
         thread.join(30)
         loop.close()
+
+
+def is_stop(text):
+    """Phase 12: upstream's stop phrases ("stop", "cancel", "never mind", ...), for the app's
+    listening loop. Asked only about a sentence said to Freefall; the text is neither kept nor logged."""
+    return bool(utterance.is_stop(text))

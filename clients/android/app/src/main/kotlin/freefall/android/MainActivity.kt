@@ -45,6 +45,9 @@ class MainActivity : Activity() {
         /** The bubble takes tasks over any other screen, not over this one (FreefallService.OWN_SCREEN). */
         internal const val SERVICE_ON = "Freefall's service is on. To give a task, go to the home screen or the app you want help with, then tap the Freefall bubble."
         private const val MIC_REQUEST = 1
+        /** Phase 12: shown the first time Keep listening is turned on; it goes on only with the yes. */
+        internal const val LISTEN_TEXT = "While the screen is on and unlocked, the microphone stays open and your phone turns speech into text. Android shows its microphone dot. No sound leaves the phone. Only what you say to Freefall, with your word, becomes a task and goes to your model provider, together with the last 10 things you asked it. Typed tasks are remembered too. Everything else is dropped after a few seconds and never saved. Anyone the microphone hears can give a task with your word, so risky steps still ask on the screen, by touch. Listening uses more battery."
+        internal const val TRY_IDLE = "Try your words: say something while this screen shows. Nothing you say here is acted on."
         internal const val MIC_REFUSED = "The microphone is not allowed, so holding the bubble does nothing. If the button below brings no question from Android, allow the microphone in Android's settings: Apps, Freefall, Permissions."
     }
 
@@ -66,6 +69,16 @@ class MainActivity : Activity() {
     internal var speakSwitch: Switch? = null; private set
     internal var voiceNote: TextView? = null; private set
     internal var lastTask: TextView? = null; private set
+    internal var listenSwitch: Switch? = null; private set
+    internal var listenConsent: View? = null; private set
+    internal var listenYes: Button? = null; private set
+    internal var workWord: EditText? = null; private set
+    internal var stopWord: EditText? = null; private set
+    internal var saveWords: Button? = null; private set
+    internal var wordsNote: TextView? = null; private set
+    internal var tryLine: TextView? = null; private set
+    internal var remembered: TextView? = null; private set
+    internal var forget: Button? = null; private set
     internal val providers = mutableMapOf<String, RadioButton>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -236,6 +249,7 @@ class MainActivity : Activity() {
             addView(speakSwitch)
             voiceNote = text("", 14f).also(::addView)
             showMic()
+            showListening()
 
             // Rule 14: the record lives in the service's memory only; it is shown here and copied only when asked.
             addView(heading("Last task"))
@@ -246,6 +260,15 @@ class MainActivity : Activity() {
             })
             addView(button("Clear") { FreefallService.connected.value?.lastTask = null; showLastTask() })
             showLastTask()
+
+            // Phase 12, rule 14: in the service's memory only, sent with each new task, cleared by Forget.
+            addView(heading("Freefall remembers"))
+            addView(text("The last 10 things you asked Freefall, typed or said. They are sent to your model provider with each new task, and kept only in the phone's memory until Freefall's service stops.", 14f))
+            remembered = text("", 14f).also(::addView)
+            forget = button("Forget") {
+                scope.launch { FreefallService.connected.value?.forget(); showRemembered() }
+            }.apply { contentDescription = "Forget what Freefall remembers" }.also(::addView)
+            showRemembered()
         }
         scope.launch {
             FreefallService.connected.collect { s ->
@@ -277,6 +300,63 @@ class MainActivity : Activity() {
         super.onResume()
         showMic() // allowed or taken away in the system's settings meanwhile
         showLastTask()
+        showRemembered()
+        tryLine?.let { line -> FreefallService.connected.value?.overlay?.tryWords = { line.text = it } }
+    }
+
+    /** Phase 12: Keep listening, its yes, the two words and "Try your words", in the Voice section. */
+    private fun LinearLayout.showListening() {
+        fun apply() = FreefallService.connected.value?.overlay?.keepListening()
+        val consent = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL; visibility = View.GONE
+            addView(text(LISTEN_TEXT, 14f))
+        }
+        val switch = Switch(this@MainActivity).apply {
+            text = "Keep listening"; minHeight = dp(Tuning.TOUCH_DP)
+            isChecked = settings.alwaysListen && settings.listenAccepted
+            setOnCheckedChangeListener { v, on ->
+                when {
+                    !on -> { settings.alwaysListen = false; consent.visibility = View.GONE; apply() }
+                    settings.listenAccepted -> { settings.alwaysListen = true; apply() }
+                    // The text first; the switch goes on only with the yes.
+                    else -> { v.isChecked = false; consent.visibility = View.VISIBLE }
+                }
+            }
+        }
+        listenYes = button("Yes, keep listening") {
+            settings.listenAccepted = true; settings.alwaysListen = true
+            consent.visibility = View.GONE; switch.isChecked = true; apply()
+        }
+        consent.addView(row(listenYes!!, button("No") { consent.visibility = View.GONE }))
+        listenSwitch = switch; listenConsent = consent
+        addView(switch); addView(consent)
+        addView(text("Your work word starts a task when you say it before or after the task (\u201cfreefall, open the clock\u201d). Your stop word alone stops the running task. Voice never answers a question: those take a touch.", 14f))
+        fun field(hint: String, value: String) = EditText(this@MainActivity).apply {
+            this.hint = hint; contentDescription = hint; isSingleLine = true; minHeight = dp(Tuning.TOUCH_DP); setText(value)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val w = settings.words
+        val work = field("Work word", w.work).also { workWord = it; addView(it) }
+        val stop = field("Stop word", w.stop).also { stopWord = it; addView(it) }
+        val note = text("", 14f)
+        saveWords = button("Save words") {
+            val a = work.text.toString().trim(); val b = stop.text.toString().trim()
+            note.text = freefall.core.Words.refusal(a, b) ?: run { settings.words = freefall.core.Words(a, b); "Saved." }
+        }.also { addView(row(it)) }
+        wordsNote = note; addView(note)
+        tryLine = text(TRY_IDLE, 14f).also(::addView)
+    }
+
+    override fun onPause() {
+        // "Try your words" only while this screen shows; what it heard goes with it.
+        FreefallService.connected.value?.overlay?.tryWords = null
+        tryLine?.text = TRY_IDLE
+        super.onPause()
+    }
+
+    private fun showRemembered() {
+        val all = FreefallService.connected.value?.memory?.all().orEmpty()
+        remembered?.text = if (all.isEmpty()) "Nothing." else all.joinToString("\n") { "\u2022 $it" }
     }
 
     private fun showLastTask() {
