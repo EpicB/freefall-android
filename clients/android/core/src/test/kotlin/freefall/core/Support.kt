@@ -127,8 +127,16 @@ class FakeInput(var interrupt: Boolean = false, var takesMs: Long = 0) : Input {
         during()
         if (interrupt) throw UserInterrupted()
         performed += gesture to mode
+        if (gesture is Gesture.Hold) down = true
+        if (gesture == Gesture.Release) down = false
         return "ax-tap"
     }
+
+    /** A finger is down (Phase 11): set by a Hold, cleared by a Release or a let-go. */
+    var down = false
+    override val held get() = if (down) listOf("mouse_left") else emptyList()
+    var letGos = 0
+    override suspend fun letGo(): List<String> { letGos++; return held.also { down = false } }
 }
 
 class FakeHooks(

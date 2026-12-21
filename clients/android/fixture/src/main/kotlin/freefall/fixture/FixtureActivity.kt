@@ -31,8 +31,8 @@ import android.widget.TextView
  * password field the focus and shows the keyboard, so the window slides its content up. The
  * `cover` build (package freefall.fixture.cover) is a small floating window in another colour at
  * [COVER_X], [COVER_Y], [COVER_W] x [COVER_H]; with `moving_window` the whole window moves: a jump
- * down, [MOVE_MS] of sliding up by [MOVE_PX], [MOVE_MS] of rest, and again. `play` and `wheel`
- * are whole other screens (see [play] and [wheel]).
+ * down, [MOVE_MS] of sliding up by [MOVE_PX], [MOVE_MS] of rest, and again. `play`, `wheel` and
+ * `board` are whole other screens (see [play], [wheel] and [board]).
  */
 class FixtureActivity : Activity() {
     companion object {
@@ -50,6 +50,13 @@ class FixtureActivity : Activity() {
         const val LIST_H = 1000
         const val ROWS = 100
         const val ROW_H = 100
+        const val CELL = 180
+        const val CELLS = 5
+        const val TRAY_H = 600
+        const val PIECE = 120
+        const val LIFT_PX = 200
+        const val PIECE_COLOR = 0xFFFFA000.toInt()
+        const val MARK_COLOR = 0xFF20C040.toInt()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,6 +66,7 @@ class FixtureActivity : Activity() {
         })
         if (intent.getBooleanExtra("play", false)) return setContentView(play())
         if (intent.getBooleanExtra("wheel", false)) return setContentView(wheel())
+        if (intent.getBooleanExtra("board", false)) return setContentView(board())
         val cover = packageName.endsWith(".cover")
         if (intent.getBooleanExtra("secure", false)) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val query = EditText(this).apply { hint = "Search"; inputType = InputType.TYPE_CLASS_TEXT }
@@ -218,6 +226,75 @@ class FixtureActivity : Activity() {
             setBackgroundColor(FIXTURE_COLOR)
             addView(said)
             addView(LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; addView(hours); addView(minutes) })
+        }
+    }
+
+    /**
+     * The `board` screen (Phase 11), one view: a [CELLS] x [CELLS] grid of [CELL] px cells from the
+     * view's top left, and below it a [TRAY_H] px tray with one [PIECE] px piece in its middle. A touch
+     * that goes down on the piece picks it up. While held the piece is drawn [LIFT_PX] above the
+     * finger, as a game draws it clear of the thumb, and the cell under the piece's centre is marked.
+     * On a lift the piece drops into that cell; outside the grid, or when the touch is cancelled, it
+     * goes back to the tray. The read-out above says `board: tray`, `board: held` (held, over no
+     * cell), `board: over R,C` or `board: in R,C` (row and column from 0).
+     */
+    private fun board(): View {
+        val said = TextView(this).apply { text = "board: tray" }
+        val view = object : View(this) {
+            val paint = android.graphics.Paint()
+            var cell: Pair<Int, Int>? = null // where the piece lies; null: in the tray
+            var held: Pair<Float, Float>? = null // the finger, while it holds the piece
+            fun home() = cell?.let { (r, c) -> (c + 0.5f) * CELL to (r + 0.5f) * CELL } ?: (CELLS * CELL / 2f to CELLS * CELL + TRAY_H / 2f)
+            fun under(x: Float, y: Float): Pair<Int, Int>? {
+                val px = x; val py = y - LIFT_PX
+                if (px < 0 || py < 0 || px >= CELLS * CELL || py >= CELLS * CELL) return null
+                return (py / CELL).toInt() to (px / CELL).toInt()
+            }
+            fun show() {
+                val h = held
+                said.text = when {
+                    h != null -> under(h.first, h.second)?.let { (r, c) -> "board: over $r,$c" } ?: "board: held"
+                    else -> cell?.let { (r, c) -> "board: in $r,$c" } ?: "board: tray"
+                }
+                invalidate()
+            }
+            override fun onTouchEvent(e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val (hx, hy) = home()
+                        if (Math.abs(e.x - hx) > PIECE / 2 || Math.abs(e.y - hy) > PIECE / 2) return false
+                        held = e.x to e.y
+                    }
+                    MotionEvent.ACTION_MOVE -> if (held != null) held = e.x to e.y
+                    MotionEvent.ACTION_UP -> held?.let { cell = under(e.x, e.y); held = null }
+                    MotionEvent.ACTION_CANCEL -> if (held != null) { cell = null; held = null }
+                }
+                show()
+                return true
+            }
+            override fun onDraw(c: android.graphics.Canvas) {
+                paint.style = android.graphics.Paint.Style.STROKE; paint.strokeWidth = 3f; paint.color = 0xFFFFFFFF.toInt()
+                for (r in 0 until CELLS) for (k in 0 until CELLS) c.drawRect(k * CELL.toFloat(), r * CELL.toFloat(), (k + 1) * CELL.toFloat(), (r + 1) * CELL.toFloat(), paint)
+                paint.style = android.graphics.Paint.Style.FILL
+                val h = held
+                val (px, py) = if (h != null) h.first to h.second - LIFT_PX else home()
+                if (h != null) under(h.first, h.second)?.let { (r, k) ->
+                    paint.color = MARK_COLOR
+                    c.drawRect(k * CELL + 6f, r * CELL + 6f, (k + 1) * CELL - 6f, (r + 1) * CELL - 6f, paint)
+                }
+                paint.color = PIECE_COLOR
+                c.drawRect(px - PIECE / 2, py - PIECE / 2, px + PIECE / 2, py + PIECE / 2, paint)
+            }
+        }.apply {
+            contentDescription = "board"
+            layoutParams = LinearLayout.LayoutParams(CELLS * CELL, CELLS * CELL + TRAY_H)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 160, 48, 48)
+            setBackgroundColor(FIXTURE_COLOR)
+            addView(said)
+            addView(view)
         }
     }
 }

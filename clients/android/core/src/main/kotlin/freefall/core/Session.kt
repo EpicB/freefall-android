@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -32,10 +33,15 @@ data class SessionConfig(
     val targetApp: String? = null,
     val driveConsent: Boolean = false,
     val client: String = CLIENT_NAME,
+    /** Phase 11: a finger held down with no line for this long is let go (the app passes `Tuning.HELD_MAX_MS`). */
+    val heldMaxMs: Long = 60_000,
 )
 
 /** `start` failed: the brain did not prove the token, or the user said no. Nothing was captured. */
 class SessionRefused(message: String) : Exception(message)
+
+/** `hold mouse` and `release mouse` as Lines.kt names them; the only hold and release on Android. */
+private const val MOUSE = "mouse_left"
 
 const val NOT_OURS = "brain not verified: it did not prove it is the brain this app started, so nothing was sent"
 
@@ -79,6 +85,10 @@ class Session(
     private var tableSerial = 0
     private val queue = ArrayDeque<WireCommand>()
     private var worker: Job? = null
+    /** Phase 11: lets a held finger go when no line came for [SessionConfig.heldMaxMs]. */
+    private var watchdog: Job? = null
+    /** The remembered point (the last `move` or tap, in screen pixels): where `hold mouse` puts the finger down. */
+    private var aim: Pair<Double, Double>? = null
     private val pendingConfirms = MutableStateFlow(0)
     /** Parent of the confirmation questions still up, so Stop can answer them all with no. */
     private var asking: Job = SupervisorJob(job)
@@ -198,8 +208,7 @@ class Session(
         stopped = true
         // Rule 8: a brain that has not proved the token is told nothing, not even a Stop.
         if (session == null || closed) return@withContext
-        worker?.cancelAndJoin()
-        drop(NackScope.Escape)
+        drop(NackScope.Escape, letGo())
         // Rule 6: a question still up is answered no, and its pill comes down (the hook is cancelled).
         // One that arrives meanwhile goes under the new parent and is answered no at once.
         val up = asking
@@ -208,7 +217,20 @@ class Session(
     }
 
     /** End the session; it cannot be reopened. */
-    suspend fun close() = withContext(confined) { end("closed by the client") }
+    suspend fun close() = withContext(confined) {
+        if (!closed && session != null) letGo()
+        end("closed by the client")
+    }
+
+    /**
+     * Rule 7: no command runs any more and a finger held down is let go where it went down (the
+     * Input's own clean-up, bounded). It runs although Stop refuses every command. What was let go.
+     */
+    private suspend fun letGo(): List<String> {
+        watchdog?.cancelAndJoin()
+        worker?.cancelAndJoin()
+        return input.letGo()
+    }
 
     private fun end(reason: String) {
         if (closed) return
@@ -229,6 +251,7 @@ class Session(
                 is Incoming.Closed -> break
             }
         }
+        letGo()
         end("the brain closed the session")
     }
 
@@ -289,27 +312,36 @@ class Session(
     // ---- commands ------------------------------------------------------------
 
     private suspend fun runQueue() {
+        // A line came: the watchdog stands down, or, when it is already letting go, this waits for it (it then drops these lines too).
+        watchdog?.cancelAndJoin()
         while (queue.isNotEmpty()) {
             val c = queue.first()
+            val had = input.held
             val result = try {
                 execute(c)
             } catch (_: UserInterrupted) {
-                drop(NackScope.UserInput)
+                drop(NackScope.UserInput, had - input.held.toSet())
                 return
             }
             queue.removeFirst()
             hooks.ran(c.line, if (result.ok) null else result.error)
             send("computer.command.results", CommandResults.serializer(), CommandResults(listOf(result)))
         }
+        // A finger is down and no line comes: let it go. The brain is told with a nack, which ends its run.
+        // ponytail: `user-input` is the nearest scope the protocol has; a `timeout` scope would need the brain and the schema.
+        if (input.held.isNotEmpty()) watchdog = ss.launch {
+            delay(cfg.heldMaxMs)
+            withContext(NonCancellable) { drop(NackScope.UserInput, input.letGo()) }
+        }
     }
 
     /** Empty the queue, the running command included: nack, then fail each one. */
-    private fun drop(scope: NackScope) {
+    private fun drop(scope: NackScope, released: List<String> = emptyList()) {
         val dropped = queue.map { it.cmdId }
         val why = "bad_command: interrupted by the user"
         queue.forEach { hooks.ran(it.line, why) }
         queue.clear()
-        send("computer.input.nack", InputNack.serializer(), InputNack(scope, dropped))
+        send("computer.input.nack", InputNack.serializer(), InputNack(scope, dropped, released))
         if (dropped.isEmpty()) return
         val at = now()
         send(
@@ -346,10 +378,21 @@ class Session(
     private suspend fun run(c: WireCommand): JsonObject {
         if (stopped) fail("bad_command: stopped by the user")
         val line = parseLine(c.line)
+        val down = input.held.isNotEmpty() // only in Drive (Phase 11)
         when (line) {
-            is Line.NoInput, is Line.Move -> return via("noop")
+            is Line.NoInput -> return via("noop")
+            // No finger down: the point is remembered for `hold mouse`, nothing is touched. One that cannot be mapped is forgotten.
+            is Line.Move -> if (!down) {
+                aim = try { screenPoint(mapping(c), line.x, line.y) } catch (_: Failed) { null }
+                return via("noop")
+            }
             is Line.Wait -> { delay(line.ms); return via("noop") }
             else -> if (line.isShow) return show(c, line)
+        }
+        // Rule 7's backstop: with a finger down nothing else acts (the brain's own let-go is a move, then a release).
+        if (down && line !is Line.Move && line !is Line.Release) fail("bad_command: a finger is down, release mouse first")
+        if ((line is Line.Hold && line.key != MOUSE) || (line is Line.Release && line.key != MOUSE)) {
+            fail("bad_command: only hold mouse and release mouse are on Android")
         }
         checkMode(cfg.mode, c.mode, cfg.driveConsent, cfg.targetApp != null)
         val gesture = when (line) {
@@ -357,10 +400,14 @@ class Session(
             is Line.Open -> open(line.target)
             is Line.Press -> Gesture.PressKey(androidKey(line.keys) ?: fail("bad_command: no key ${line.keys.joinToString("+")} on Android"))
             is Line.Type -> Gesture.TypeText(line.text)
-            is Line.Hold, is Line.Release -> fail("bad_command: hold and release are not on Android")
+            is Line.Hold -> aim?.let { Gesture.Hold(it.first, it.second) } ?: fail("bad_command: hold mouse needs a move or a tap first")
+            is Line.Release -> Gesture.Release
+            is Line.Move -> screenPoint(mapping(c), line.x, line.y).let { Gesture.Move(it.first, it.second) }
             else -> pointer(c, line)
         }
         if (cfg.mode == Mode.Background && gesture is Gesture.Drag) fail("bad_command: drag needs Drive mode")
+        if (cfg.mode == Mode.Background && (gesture is Gesture.Hold || gesture is Gesture.Release)) fail("bad_command: hold and release need Drive mode")
+        if (gesture is Gesture.Release && !down) return via("noop")
         if (cfg.mode == Mode.DryRun) {
             hooks.ink(Ink.Planned(gesture))
             return planned(gesture.describe())
@@ -374,12 +421,15 @@ class Session(
         return frames.firstOrNull { it.first == s }?.second ?: fail("no_frame_mapping")
     }
 
+    private fun screenPoint(m: Mapping, px: Int, py: Int): Pair<Double, Double> {
+        if (!m.inside(px, py)) fail("bad_command: point outside the frame")
+        return m.toScreenX(px) to m.toScreenY(py)
+    }
+
     private fun pointer(c: WireCommand, line: Line): Gesture {
         val m = mapping(c)
-        fun x(px: Int, py: Int): Pair<Double, Double> {
-            if (!m.inside(px, py)) fail("bad_command: point outside the frame")
-            return m.toScreenX(px) to m.toScreenY(py)
-        }
+        // A tap's point (a drag's end) is remembered like a move's: `hold mouse` may follow it.
+        fun x(px: Int, py: Int) = screenPoint(m, px, py).also { aim = it }
         return when (line) {
             is Line.Click -> {
                 val (sx, sy) = x(line.x, line.y)
@@ -397,7 +447,7 @@ class Session(
                 Gesture.Drag(a, b, p, q)
             }
             // The model writes the amount in frame pixels; the phone scrolls in screen pixels.
-            is Line.Scroll -> x(line.x, line.y).let {
+            is Line.Scroll -> screenPoint(m, line.x, line.y).let {
                 Gesture.Scroll(it.first, it.second, Math.round(line.dx * m.region[2] / m.frameW).toInt(), Math.round(line.dy * m.region[3] / m.frameH).toInt())
             }
             else -> fail("bad_command: unsupported line")

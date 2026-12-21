@@ -84,9 +84,15 @@ class Hands(private val service: FreefallService, private val target: Target?) :
     private val own = service.packageName
 
     override suspend fun perform(gesture: Gesture, mode: Mode): String {
-        awake(service)
+        // Rule 11: nothing is dispatched, and a finger held down counts as up (see [letGo]).
+        if (!service.screenUsable()) { finger?.let { stale = it }; finger = null; throw DeviceError(SCREEN_OFF) }
+        stale?.let { stale = null; goBack(it) }
         if (mode != Mode.Background && mode != Mode.Drive) throw DeviceError("bad_command: ${mode.wire} posts nothing")
+        val pointer = gesture is Gesture.Hold || gesture is Gesture.Move || gesture == Gesture.Release
+        if (finger != null && !pointer) throw DeviceError("bad_command: a finger is down, release mouse first") // :core refuses first
+        if (pointer && mode != Mode.Drive) throw DeviceError("bad_command: hold and release need Drive mode")
         return when (gesture) {
+            is Gesture.Hold, is Gesture.Move, Gesture.Release -> held(gesture)
             is Gesture.TypeText -> type(gesture.text)
             is Gesture.PressKey -> key(gesture.key)
             is Gesture.Open -> open(gesture.target)
@@ -118,8 +124,9 @@ class Hands(private val service: FreefallService, private val target: Target?) :
                     GestureDescription.StrokeDescription(it, Tuning.TAP_MS + Tuning.DOUBLE_TAP_GAP_MS, Tuning.TAP_MS),
                 )
             }
-            // ponytail: one plain stroke, so a drag that needs a hold first (drag and drop, moving an icon) does not
-            // work. Add a hold at the start, as a still first part of a [Finger], if the model needs it.
+            // ponytail: one plain stroke, the quick swipe. A drag that needs a hold first (drag and drop, moving an
+            // icon) is `move`, `hold mouse`, `wait 600`, `move`, `release mouse` since Phase 11; fold that into
+            // `drag` only if models keep writing `drag` for it.
             is Gesture.Drag -> {
                 if (!along(scope, g.x1, g.y1, g.x2, g.y2)) throw DeviceError("off_target_window: that stroke leaves what the model may touch")
                 listOf(GestureDescription.StrokeDescription(line(g.x1, g.y1, g.x2, g.y2), 0, Tuning.DRAG_MS))
@@ -197,6 +204,10 @@ class Hands(private val service: FreefallService, private val target: Target?) :
         return "hid-events"
     }
 
+    /** Sends a held finger's parts; a test can give one that never answers. */
+    internal var dispatcher: (GestureDescription, AccessibilityService.GestureResultCallback) -> Boolean =
+        { g, cb -> service.dispatchGesture(g, cb, null) }
+
     /** For the device tests only: when set, each scroll stroke adds its start and end time (uptime ms). */
     internal var strokeLog: MutableList<Long>? = null
 
@@ -220,6 +231,85 @@ class Hands(private val service: FreefallService, private val target: Target?) :
             override fun onCancelled(d: GestureDescription?) { if (c.isActive) c.resumeWithException(UserInterrupted()) }
         }, null)
         if (!sent && c.isActive) c.resumeWithException(DeviceError("bad_command: the system refused the gesture"))
+    }
+
+    // ---- Drive: a finger held down across lines (Phase 11) ------------------------------------------
+
+    /** The finger `hold mouse` put down, while it is down; [downAt] is where it went down. */
+    private var finger: Finger? = null
+    private var downAt = 0.0 to 0.0
+    /** A finger counted as up while the screen was off, which the system may still hold down: sent back once the screen is usable. */
+    private var stale: Finger? = null
+
+    override val held get() = if (finger != null) listOf("mouse_left") else emptyList()
+
+    /**
+     * `hold mouse` puts a finger down and leaves it down; `move` moves it in a straight line in [Tuning.DRAG_MS]
+     * and leaves it down; `release mouse` keeps it still [Tuning.SWIPE_STILL_MS] and lifts it. One part per line,
+     * each checked against the scope as it is now (rule 5, rule 10): a refused line does not move the finger.
+     * A part the system cancels (a real touch) is [UserInterrupted], and the finger is up.
+     */
+    private suspend fun held(g: Gesture): String {
+        val f = finger
+        try {
+            when (g) {
+                is Gesture.Hold -> {
+                    if (f != null) throw DeviceError("bad_command: a finger is down, release mouse first")
+                    val scope = service.touchScope(target)
+                    val x = Math.round(g.x).toInt(); val y = Math.round(g.y).toInt()
+                    // A still part steps 1 px aside and back (see [Finger]): to a neighbour the guard checked too.
+                    val aside = listOf(x + 1 to y, x - 1 to y, x to y + 1, x to y - 1).firstOrNull { scope.contains(it.first, it.second) }
+                    if (!scope.contains(x, y) || aside == null) throw DeviceError("off_target_window: that point is outside what the model may touch")
+                    val n = Finger(service, x.toDouble(), y.toDouble(), aside.first.toDouble() to aside.second.toDouble(), Long.MAX_VALUE, dispatcher)
+                    finger = n // before the part goes out: a Stop while it is on its way lets it go
+                    downAt = x.toDouble() to y.toDouble()
+                    n.to(n.x, n.y, Tuning.TAP_MS, more = true)
+                }
+                is Gesture.Move -> {
+                    f ?: return "noop" // :core sends a Move only with a finger down
+                    if (!along(service.touchScope(target), f.x, f.y, g.x, g.y)) throw DeviceError("off_target_window: that stroke leaves what the model may touch")
+                    f.to(g.x, g.y, Tuning.DRAG_MS, more = true)
+                }
+                else -> {
+                    f ?: return "noop"
+                    f.to(f.x, f.y, Tuning.SWIPE_STILL_MS, more = false) // from its start the finger counts as up
+                }
+            }
+        } finally {
+            if (finger?.down == false) finger = null // refused before it went down, or cancelled by the system
+        }
+        return "hid-events"
+    }
+
+    /**
+     * Rule 7: the finger moves back to where it went down, stays still and lifts, so what it dragged goes back.
+     * Rule 11: with the screen off or locked nothing is dispatched and the finger counts as up. The system
+     * cancels the touch only when the screen stays off a while (measured: 1 s did, a moment did not), so the
+     * finger is kept and sent back by the next line or let-go once the screen is usable.
+     */
+    override suspend fun letGo(): List<String> = withContext(NonCancellable) {
+        val f = finger ?: stale ?: return@withContext emptyList()
+        val was = finger != null
+        finger = null; stale = null
+        if (service.screenUsable()) goBack(f) else stale = f
+        if (was) listOf("mouse_left") else emptyList()
+    }
+
+    /**
+     * Back to [downAt] in [Tuning.DRAG_MS], then [Finger.lift]. Never cancelled and bounded: a move back whose
+     * answer does not come in time is lifted all the same. A part the system cancels counts as done (the
+     * finger is up); a part of a touch the system cancelled earlier completes and reaches no app (measured).
+     * ponytail: the move back is not checked against the scope: the touch stays with the window it went down
+     * in, and a refusal would leave the finger down, the worst outcome. Check it if a window that comes up
+     * over the path is ever seen to take the touch.
+     */
+    private suspend fun goBack(f: Finger) = withContext(NonCancellable) {
+        try {
+            withTimeoutOrNull(Tuning.DRAG_MS + Tuning.GESTURE_CALLBACK_MARGIN_MS) {
+                if (f.down && (f.x != downAt.first || f.y != downAt.second)) f.to(downAt.first, downAt.second, Tuning.DRAG_MS, more = true)
+            }
+        } catch (_: Exception) {} // cancelled by the system, or refused: lift() knows what is still down
+        f.lift()
     }
 
     // ---- Background: accessibility actions -------------------------------------------------------
@@ -412,12 +502,17 @@ internal class Finger(
     private val service: AccessibilityService,
     x: Double,
     y: Double,
+    /** Phase 11: a checked neighbouring pixel, so the first part may stay still (`hold mouse`). */
+    private var back: Pair<Double, Double>? = null, // the pixel 1 px back along the last part that moved
+    /** All parts together at most this long; a finger held across lines has no total, one part per line. */
+    private val maxMs: Long = Tuning.GESTURE_MAX_MS,
     private val dispatch: (GestureDescription, AccessibilityService.GestureResultCallback) -> Boolean =
         { g, cb -> service.dispatchGesture(g, cb, null) },
 ) {
-    private var x = Math.round(x).toDouble()
-    private var y = Math.round(y).toDouble()
-    private var back: Pair<Double, Double>? = null // the pixel 1 px back along the last part that moved
+    var x = Math.round(x).toDouble(); private set
+    var y = Math.round(y).toDouble(); private set
+    /** The finger is down after the last part (or will be, while that part is on its way). */
+    val down get() = stroke != null
     private var stroke: GestureDescription.StrokeDescription? = null // the last part out, when the finger stays down after it
     private var flight: CompletableDeferred<Boolean>? = null // the last part's end: true completed, false cancelled by the system
     private var flightBy = 0L // uptime by which that end is taken as come
@@ -429,7 +524,7 @@ internal class Finger(
      */
     suspend fun to(toX: Double, toY: Double, ms: Long, more: Boolean) {
         check(used == 0L || stroke != null) { "this finger has lifted" }
-        if (used + ms > Tuning.GESTURE_MAX_MS) throw DeviceError("bad_command: the gesture is too long")
+        if (used + ms > maxMs) throw DeviceError("bad_command: the gesture is too long")
         if (used > 0) awake(service) // rule 11 between parts too: the caller's `use` lifts, nothing more is touched
         val x2 = Math.round(toX).toDouble(); val y2 = Math.round(toY).toDouble()
         val path = line(x2, y2)
@@ -470,8 +565,7 @@ internal class Finger(
         if (x2 != x || y2 != y) {
             lineTo(x2.toFloat(), y2.toFloat())
         } else {
-            // Phase 10 never starts a finger with a still part. Phase 11's `hold mouse` will: it must then give
-            // the finger a neighbouring pixel the guard has checked, as this one is.
+            // A first part stays still only with a neighbouring pixel the guard has checked (`hold mouse`).
             val (bx, by) = back ?: throw IllegalStateException("a finger's first part cannot stay still: it has no checked way back")
             lineTo(bx.toFloat(), by.toFloat()); lineTo(x.toFloat(), y.toFloat())
         }

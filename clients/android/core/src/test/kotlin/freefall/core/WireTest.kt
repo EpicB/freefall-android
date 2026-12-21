@@ -129,7 +129,7 @@ class LinesTest {
                     listOf("delete") -> Key.Delete
                     else -> "no key"
                 }
-                "hold", "release" -> verb // refused when it runs, whatever it names
+                "hold", "release" -> verb // Session decides: only hold mouse and release mouse, in Drive (Phase 11)
                 else -> null // a line this client never receives: it must refuse it
             }
             val line = try {

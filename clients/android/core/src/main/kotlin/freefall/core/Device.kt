@@ -52,6 +52,12 @@ sealed interface Gesture {
     data class PressKey(val key: Key) : Gesture
     /** An app label, or an http or https link. */
     data class Open(val target: String) : Gesture
+    /** `hold mouse` (Phase 11): a finger goes down here and stays down after the command. */
+    data class Hold(val x: Double, val y: Double) : Gesture
+    /** `move X Y` with a finger down: it moves here and stays down. */
+    data class Move(val x: Double, val y: Double) : Gesture
+    /** `release mouse` with a finger down: it lifts where it is. */
+    data object Release : Gesture
 
     /** The Dry-run plan text. */
     fun describe(): String = when (this) {
@@ -63,6 +69,9 @@ sealed interface Gesture {
         is TypeText -> "type ${text.length} chars"
         is PressKey -> "key ${key.name.lowercase()}"
         is Open -> "open $target"
+        is Hold -> "hold ${x.toInt()} ${y.toInt()}"
+        is Move -> "move ${x.toInt()} ${y.toInt()}"
+        Release -> "release"
     }
 }
 
@@ -75,6 +84,16 @@ interface Input {
      * Drive: real touches too. Returns `observed.via`; throws [DeviceError] or [UserInterrupted].
      */
     suspend fun perform(gesture: Gesture, mode: Mode): String
+
+    /** What is held down after the last command, as `client.state` names it (`mouse_left`): a finger [Gesture.Hold] put down. */
+    val held: List<String> get() = emptyList()
+
+    /**
+     * The client's own clean-up when no line can come (Stop, the session's end, no line for a while):
+     * a finger that is down moves back to where it went down, stays still and lifts there. Never
+     * cancelled and never without end (rule 7). Returns what it let go, for the nack's `released`.
+     */
+    suspend fun letGo(): List<String> = emptyList()
 }
 
 /** What the session draws on the ink layer (Phase 6), in screen pixels. */

@@ -112,6 +112,13 @@ object Tuning {
      * answer into a failed scroll.
      */
     const val GESTURE_CALLBACK_MARGIN_MS = 500L
+    /**
+     * Phase 11: a finger held down (`hold mouse`) with no line for this long is let go: it moves back to
+     * where it went down and lifts there. A model's answer can take a while. Each held part is one line's
+     * move ([DRAG_MS]) or still lift ([SWIPE_STILL_MS]), far under Android's 60 s for one part; the finger
+     * stays down between parts for as long as lines keep coming (65 s measured, README "Device facts").
+     */
+    const val HELD_MAX_MS = 60_000L
     /** A stroke is checked against the scope every this many pixels. */
     const val PATH_STEP_PX = 8
     /** How long type, return and delete wait for a field to take the focus. */

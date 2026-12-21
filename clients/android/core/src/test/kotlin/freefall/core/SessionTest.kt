@@ -467,4 +467,129 @@ class SessionTest {
         assertTrue(sent[0]["spoken"]!!.jsonPrimitive.boolean)
         assertEquals(null, sent[1]["spoken"])
     }
+
+    // ---- Phase 11: a finger held down from one line to the next ----------------------------
+
+    private fun line(id: String, l: String) =
+        brain.push("computer.commands", """{"cmds":[{"cmd_id":"$id","line":${kotlinx.serialization.json.JsonPrimitive(l)},"seq":1}]}""")
+
+    private suspend fun TestScope.held(heldMaxMs: Long = 60_000): Session =
+        Session(SessionConfig(brain.token, 1080, 2400, Mode.Drive, null, true, heldMaxMs = heldMaxMs), brain, capture, ax, input, hooks, store, backgroundScope)
+            .also { it.start(); it.captureOnce(); line("m", "move 10 20"); line("h", "hold mouse"); runCurrent() }
+
+    @Test
+    fun holdGoesDownAtTheRememberedPointAndOnlyTheMouseIsHeld() = runTest {
+        val s = Session(SessionConfig(brain.token, 1080, 2400, Mode.Drive, null, true), brain, capture, ax, input, hooks, store, backgroundScope)
+        s.start(); s.captureOnce()
+        line("a", "hold mouse")
+        line("b", "hold mouse right")
+        line("c", "hold shift")
+        line("d", "release shift")
+        line("e", "release mouse")
+        line("f", "move 10 20")
+        advanceUntilIdle()
+        assertEquals("bad_command: hold mouse needs a move or a tap first", err("a"))
+        assertTrue(err("b")!!.startsWith("bad_command:") && err("c")!!.startsWith("bad_command:") && err("d")!!.startsWith("bad_command:"))
+        assertEquals<String?>(null, err("e"), "release with no finger down is a noop")
+        assertEquals<String?>(null, err("f"))
+        assertTrue(input.performed.isEmpty(), "a move with no finger down touches nothing")
+        line("g", "hold mouse")
+        runCurrent() // not until idle: the watchdog would let the finger go
+        assertEquals(Gesture.Hold(10.5, 20.5), input.performed.single().first)
+        // A tap's point is remembered too.
+        line("h", "release mouse"); line("i", "click 30 40"); line("j", "hold mouse")
+        runCurrent()
+        assertEquals(listOf(Gesture.Release, Gesture.Tap(30.5, 40.5), Gesture.Hold(30.5, 40.5)), input.performed.drop(1).map { it.first })
+    }
+
+    @Test
+    fun aFingerDownRefusesEveryOtherActingLine() = runTest {
+        held()
+        for ((id, l) in listOf("1" to "click 5 5", "2" to "hold mouse", "3" to "press back", "4" to "type \"x\"", "5" to "open \"Settings\"", "6" to "drag 1 1 9 9", "7" to "scroll 5 5 0 100")) line(id, l)
+        line("w", "wait 600"); line("p", "point 5 5"); line("m2", "move 50 60"); line("r", "release mouse")
+        runCurrent(); advanceTimeBy(700); runCurrent() // the wait: a background session's delay is not run by advanceUntilIdle
+        for (id in "1234567".map(Char::toString)) assertEquals("bad_command: a finger is down, release mouse first", err(id), id)
+        for (id in listOf("w", "p", "m2", "r")) assertEquals<String?>(null, err(id), id)
+        assertEquals(listOf(Gesture.Hold(10.5, 20.5), Gesture.Move(50.5, 60.5), Gesture.Release), input.performed.map { it.first })
+    }
+
+    @Test
+    fun holdIsRefusedInBackgroundAndGuideAndOnlyPlannedInDryRun() = runTest {
+        for (mode in listOf(Mode.Background, Mode.Guide, Mode.DryRun)) {
+            val b = FakeBrain()
+            val s = Session(SessionConfig(b.token, 1080, 2400, mode, "Fixture"), b, capture, ax, input, hooks, store, backgroundScope)
+            s.start(); s.captureOnce()
+            b.commands("move 10 20", "hold mouse", "release mouse")
+            advanceUntilIdle()
+            val r = b.results()
+            assertEquals<String?>(null, r[0]["error"]?.jsonPrimitive?.content, "$mode move")
+            when (mode) {
+                Mode.Background -> assertEquals("bad_command: hold and release need Drive mode", r[1]["error"]!!.jsonPrimitive.content)
+                Mode.Guide -> assertTrue(r[1]["error"]!!.jsonPrimitive.content.startsWith("bad_command: guide"))
+                else -> assertEquals("hold 10 20", r[1]["observed"]!!.jsonObject["planned"]!!.jsonArray[0].jsonPrimitive.content)
+            }
+        }
+        assertTrue(input.performed.isEmpty())
+    }
+
+    @Test
+    fun rule7_stopLetsAHeldFingerGoAndTellsTheBrain() = runTest {
+        val s = held()
+        s.stop()
+        assertEquals(1, input.letGos)
+        val nack = brain.of("computer.input.nack").single()
+        assertEquals("escape", nack["scope"]!!.jsonPrimitive.content)
+        assertEquals(listOf("mouse_left"), nack["released"]!!.jsonArray.map { it.jsonPrimitive.content })
+        // The brain's own let-go after Stop is refused: the finger is already up.
+        line("back", "move 10 20"); line("rel", "release mouse")
+        advanceUntilIdle()
+        assertEquals("bad_command: stopped by the user", err("rel"))
+        assertEquals(1, input.performed.size)
+    }
+
+    @Test
+    fun rule7_closingLetsAHeldFingerGo() = runTest {
+        held().close()
+        assertEquals(1, input.letGos)
+        assertTrue(input.held.isEmpty())
+    }
+
+    @Test
+    fun rule7_theBrainClosingLetsAHeldFingerGo() = runTest {
+        held()
+        brain.ch.trySend(Incoming.Closed(1000, "bye"))
+        advanceUntilIdle()
+        assertEquals(1, input.letGos)
+        assertTrue(input.held.isEmpty())
+    }
+
+    @Test
+    fun rule7_aFingerHeldWithNoLineIsLetGoAfterHeldMax() = runTest {
+        held(heldMaxMs = 10_000)
+        advanceTimeBy(9_000)
+        line("m2", "move 50 60") // a line starts the wait again
+        runCurrent()
+        advanceTimeBy(9_999)
+        assertEquals(0, input.letGos)
+        advanceTimeBy(2)
+        assertEquals(1, input.letGos)
+        val nack = brain.of("computer.input.nack").single()
+        assertEquals("user-input", nack["scope"]!!.jsonPrimitive.content)
+        assertEquals(listOf("mouse_left"), nack["released"]!!.jsonArray.map { it.jsonPrimitive.content })
+        // Nothing more: the watchdog does not come again with no finger down.
+        advanceTimeBy(60_000)
+        assertEquals(1, brain.of("computer.input.nack").size)
+    }
+
+    @Test
+    fun aTouchThatCancelsAHeldFingerReportsItReleased() = runTest {
+        held()
+        input.interrupt = true
+        input.during = { input.down = false } // the system lifted it
+        line("m2", "move 50 60")
+        advanceUntilIdle()
+        val nack = brain.of("computer.input.nack").single()
+        assertEquals("user-input", nack["scope"]!!.jsonPrimitive.content)
+        assertEquals(listOf("mouse_left"), nack["released"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
 }

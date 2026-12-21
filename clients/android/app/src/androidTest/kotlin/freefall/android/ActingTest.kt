@@ -343,7 +343,7 @@ class ActingTest {
         val silent: (android.accessibilityservice.GestureDescription, android.accessibilityservice.AccessibilityService.GestureResultCallback) -> Boolean = { _, _ -> sent.incrementAndGet(); true }
         val bound = 300 + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS + 500
         // Cancelled while the first part is out.
-        val job = scope.launch { Finger(s, 500.0, 1000.0, silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
+        val job = scope.launch { Finger(s, 500.0, 1000.0, dispatch = silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
         Thread.sleep(100)
         val t0 = android.os.SystemClock.uptimeMillis()
         job.cancel()
@@ -353,7 +353,7 @@ class ActingTest {
         assertTrue("Stop waited $took ms", ended && took <= bound)
         assertEquals("the part and its lift went out", 2, sent.get())
         // Not cancelled: a late answer is not a failure, so the part waits for it; Stop still ends that wait.
-        val job2 = scope.launch { Finger(s, 500.0, 1000.0, silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
+        val job2 = scope.launch { Finger(s, 500.0, 1000.0, dispatch = silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
         Thread.sleep(300 + Tuning.GESTURE_CALLBACK_MARGIN_MS + 500)
         val waiting = job2.isActive
         val t1 = android.os.SystemClock.uptimeMillis()
@@ -384,7 +384,7 @@ class ActingTest {
                 override fun onCancelled(d: android.accessibilityservice.GestureDescription?) { answers += false; if (!kept) cb.onCancelled(d) }
             }, null)
         }
-        val job = scope.launch { Finger(s, p.cx() - 150, p.cy(), late).use { to(p.cx() + 150, p.cy(), 300, more = true) } }
+        val job = scope.launch { Finger(s, p.cx() - 150, p.cy(), dispatch = late).use { to(p.cx() + 150, p.cy(), 300, more = true) } }
         Thread.sleep(100)
         val t0 = android.os.SystemClock.uptimeMillis()
         job.cancel()
@@ -394,6 +394,293 @@ class ActingTest {
         assertTrue("Stop waited $took ms", ended && took <= 300 + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS + 500)
         saw("pad: stroke") // the pad says this when a finger that moved comes up, not when the touch is cancelled
         assertEquals("the system's answers for the part and the lift", listOf(true, true), answers.toList())
+    }
+
+    // ---- Phase 11: a finger held down across lines, on the board ------------------------------
+
+    /** The board's view on screen (left, top), its piece in the tray. */
+    private fun board(): Pair<Double, Double> {
+        Device.start(FIXTURE, "board")
+        nodeSaying("board: tray")
+        val r = node { it.label == "board" }.rect
+        return r[0].toDouble() to r[1].toDouble()
+    }
+    // The fixture's sizes: 180 px cells, 5 x 5, a 600 px tray below, the piece drawn 200 px above the finger.
+    private fun Pair<Double, Double>.tray() = first + 450 to second + 1200
+    /** Where the finger goes so that the piece, drawn above it, is over cell (r, c): the offset allowed for. */
+    private fun Pair<Double, Double>.cell(r: Int, c: Int) = first + (c + 0.5) * 180 to second + (r + 0.5) * 180 + 200
+    private fun boardSays() = nodes().firstNotNullOfOrNull { n -> listOf(n.title, n.label, n.value).firstOrNull { it?.startsWith("board: ") == true } }
+
+    /** A session (Drive over the whole phone, else `mode` over the fixture), its first frame taken; one line at a time. */
+    private inner class Driven(scope: CoroutineScope, mode: Mode = Mode.Drive, val hands: Hands = Hands(s, if (mode == Mode.Drive) null else fixtureT), heldMaxMs: Long = Tuning.HELD_MAX_MS) {
+        val brain = Brain()
+        private val t = if (mode == Mode.Drive) null else fixtureT
+        val session = Session(SessionConfig(brain.token, 1080, 2400, mode, t?.label, driveConsent = true, heldMaxMs = heldMaxMs), brain, Screen(s, t), Screen(s, t), hands, yes, NoStore, scope)
+        private var seq = 0L
+        private var k = 1.0
+        private var n = 0
+        init {
+            runBlocking {
+                session.start()
+                waitFor("a frame", 15_000) { runBlocking { session.captureOnce() }.takeIf { it } }
+            }
+            val meta = brain.of("media.frame.meta").last()
+            seq = meta.getLong("seq"); k = meta.getDouble("width") / 1080
+        }
+        /** A point on screen as the model writes it, in the frame's pixels. */
+        fun at(p: Pair<Double, Double>) = "${Math.round(p.first * k)} ${Math.round(p.second * k)}"
+        /** Sends one line and waits for its result. */
+        fun line(l: String): JSONObject {
+            val id = "l${n++}"
+            brain.commands(l, seq = seq, id = id)
+            return waitFor("the result of '$l'", 10_000) { brain.results().firstOrNull { it.getString("cmd_id") == "${id}0" } }
+        }
+        fun ok(l: String) = line(l).also { assertTrue("'$l': $it", it.getBoolean("ok")) }
+    }
+
+    /** move, hold mouse, move (aimed with the offset allowed for), release mouse: the piece lies in the aimed cell. */
+    @Test fun holdMoveReleasePutsThePieceInTheAimedCell() = withScope { scope ->
+        val b = board()
+        val d = Driven(scope)
+        assertEquals("noop", d.ok("move ${d.at(b.tray())}").getJSONObject("observed").getString("via"))
+        d.ok("hold mouse")
+        saw("board: held")
+        d.ok("move ${d.at(b.cell(2, 3))}")
+        saw("board: over 2,3")
+        d.ok("release mouse")
+        saw("board: in 2,3")
+        assertTrue(d.hands.held.isEmpty())
+        runBlocking { d.session.close() }
+    }
+
+    /**
+     * Held across lines with no release: the read-out says "over", a frame shows the piece over that
+     * cell, a second move changes the cell, and only the release drops it.
+     */
+    @Test fun aHeldPieceShowsInAFrameAndASecondMoveChangesTheCell() {
+        val b = board()
+        val h = Hands(s, null)
+        act(h, Gesture.Hold(b.tray().first, b.tray().second), Mode.Drive)
+        act(h, Gesture.Move(b.cell(1, 1).first, b.cell(1, 1).second), Mode.Drive)
+        saw("board: over 1,1")
+        val (cx, cy) = b.first + 1.5 * 180 to b.second + 1.5 * 180
+        val frame = Device.grabFrame(Screen(s, null))
+        Log.i(TAG, "verify: a frame taken while held, ${frame.width}x${frame.height}")
+        assertTrue("the piece is not in the frame over cell 1,1", Device.picture(frame).anyNear(Rect((cx - 50).toInt(), (cy - 50).toInt(), (cx + 50).toInt(), (cy + 50).toInt()), 0xFFFFA000.toInt()))
+        Thread.sleep(1500)
+        assertEquals("board: over 1,1", boardSays()) // still held: nothing dropped it
+        act(h, Gesture.Move(b.cell(3, 0).first, b.cell(3, 0).second), Mode.Drive)
+        saw("board: over 3,0")
+        assertEquals(listOf("mouse_left"), h.held)
+        act(h, Gesture.Release, Mode.Drive)
+        saw("board: in 3,0")
+    }
+
+    /** Holds the piece over cell 2,2 through `d`, ready for the task to end. */
+    private fun holdOverACell(d: Driven, b: Pair<Double, Double>) {
+        d.ok("move ${d.at(b.tray())}")
+        d.ok("hold mouse")
+        d.ok("move ${d.at(b.cell(2, 2))}")
+        saw("board: over 2,2")
+    }
+
+    /** Watches the read-out until `ms` have passed; what it said, in order, without repeats. */
+    private fun watchBoard(ms: Long): List<String> {
+        val seen = mutableListOf<String>()
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            boardSays()?.let { if (seen.lastOrNull() != it) seen += it }
+            Thread.sleep(30)
+        }
+        return seen
+    }
+
+    /** Rule 7: Stop while the piece is held over a cell sends it back to the tray; it never lies in a cell. */
+    @Test fun rule7_stopLetsAHeldFingerGoWhereItWentDown() = withScope { scope ->
+        val b = board()
+        val d = Driven(scope)
+        holdOverACell(d, b)
+        val t0 = android.os.SystemClock.uptimeMillis()
+        runBlocking { d.session.stop() }
+        val took = android.os.SystemClock.uptimeMillis() - t0
+        val seen = watchBoard(2_000)
+        Log.i(TAG, "verify: Stop while held returned after $took ms; the read-out said $seen")
+        assertEquals("board: tray", seen.last())
+        assertTrue("$seen", seen.none { it.startsWith("board: in") })
+        val nack = d.brain.of("computer.input.nack").single()
+        assertEquals("escape", nack.getString("scope"))
+        assertEquals("mouse_left", nack.getJSONArray("released").getString(0))
+        assertTrue(d.hands.held.isEmpty())
+        assertTrue("Stop took $took ms", took <= Tuning.DRAG_MS + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS + 500)
+    }
+
+    /** Rule 7: a held finger with no line for HELD_MAX_MS (3 s here) is let go where it went down. */
+    @Test fun rule7_aHeldFingerWithNoLineIsLetGoAfterHeldMax() = withScope { scope ->
+        val b = board()
+        val d = Driven(scope, heldMaxMs = 3_000)
+        holdOverACell(d, b)
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val nack = waitFor("the let-go", 10_000) { d.brain.of("computer.input.nack").firstOrNull() }
+        val after = android.os.SystemClock.uptimeMillis() - t0
+        val seen = watchBoard(1_500)
+        Log.i(TAG, "verify: held with no line, let go ${after} ms after the last line ended; the read-out said $seen")
+        assertEquals("board: tray", seen.last())
+        assertTrue("$seen", seen.none { it.startsWith("board: in") })
+        assertEquals("user-input", nack.getString("scope"))
+        assertEquals("mouse_left", nack.getJSONArray("released").getString(0))
+        assertTrue("let go after $after ms", after in 2_000..3_000 + Tuning.DRAG_MS + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS)
+        runBlocking { d.session.close() }
+    }
+
+    /** Rule 7: the session closing (the app or the brain ends it) lets a held finger go where it went down. */
+    @Test fun rule7_closingTheSessionLetsAHeldFingerGo() = withScope { scope ->
+        val b = board()
+        val d = Driven(scope)
+        holdOverACell(d, b)
+        runBlocking { d.session.close() }
+        val seen = watchBoard(2_000)
+        Log.i(TAG, "verify: the session closed while held; the read-out said $seen")
+        assertEquals("board: tray", seen.last())
+        assertTrue("$seen", seen.none { it.startsWith("board: in") })
+        assertTrue(d.hands.held.isEmpty())
+    }
+
+    /**
+     * Rule 7: Stop while a held finger's part is never answered by the system still returns in bounded time:
+     * the move back and the lift each wait no longer than their own time and the margin. Nothing real is
+     * dispatched here: the hold and the first move are answered at once, every later part never.
+     */
+    @Test fun rule7_aHeldFingerTheSystemNeverAnswersDoesNotHoldUpStop() = withScope { scope ->
+        board()
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val h = Hands(s, null).apply { dispatcher = { g, cb -> if (sent.incrementAndGet() <= 2) cb.onCompleted(g); true } }
+        val d = Driven(scope, hands = h)
+        d.ok("move ${d.at(500.0 to 1200.0)}")
+        d.ok("hold mouse")
+        d.ok("move ${d.at(500.0 to 900.0)}")
+        d.brain.commands("move ${d.at(700.0 to 900.0)}", seq = d.brain.of("media.frame.meta").last().getLong("seq"), id = "m")
+        waitFor("the move sent", 5_000) { (sent.get() == 3).takeIf { it } }
+        val t0 = android.os.SystemClock.uptimeMillis()
+        val stop = scope.async { d.session.stop() } // waited for apart: a let-go without bound would hang the test, not fail it
+        val ended = runBlocking { withTimeoutOrNull(10_000) { stop.await() } } != null
+        val took = android.os.SystemClock.uptimeMillis() - t0
+        val bound = Tuning.DRAG_MS + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS + 500
+        Log.i(TAG, "verify: Stop with a held finger never answered returned after $took ms (bound $bound), ${sent.get()} parts sent")
+        assertTrue("Stop waited $took ms", ended && took <= bound)
+        assertEquals("the hold, two moves, the move back and the lift went out", 5, sent.get())
+        assertEquals("mouse_left", d.brain.of("computer.input.nack").single().getJSONArray("released").getString(0))
+    }
+
+    /** Any other acting line while the finger is down is refused, and the finger stays where it is. */
+    @Test fun anActingLineWhileHeldIsRefused() = withScope { scope ->
+        val b = board()
+        val d = Driven(scope)
+        holdOverACell(d, b)
+        for (l in listOf("click ${d.at(b.cell(0, 0))}", "drag ${d.at(b.cell(0, 0))} ${d.at(b.cell(4, 4))}", "type \"x\"", "key back", "hold mouse")) {
+            val r = d.line(l)
+            assertFalse("'$l': $r", r.getBoolean("ok"))
+            assertTrue("'$l': $r", r.getString("error").startsWith("bad_command"))
+        }
+        assertEquals("board: over 2,2", boardSays())
+        d.ok("release mouse")
+        saw("board: in 2,2")
+        runBlocking { d.session.close() }
+    }
+
+    /** Hold is refused in Background and Guide, and Dry-run only plans it: the piece stays in the tray. */
+    @Test fun holdIsRefusedInBackgroundAndGuideAndTouchesNothingInDryRun() = withScope { scope ->
+        for (mode in listOf(Mode.Background, Mode.Guide, Mode.DryRun)) {
+            val b = board()
+            val d = Driven(scope, mode)
+            d.line("move ${d.at(b.tray())}")
+            val hold = d.line("hold mouse")
+            d.line("move ${d.at(b.cell(1, 1))}")
+            val release = d.line("release mouse")
+            Log.i(TAG, "verify: $mode: hold mouse -> $hold")
+            if (mode == Mode.DryRun) assertEquals("dry-run", hold.getJSONObject("observed").getString("via"))
+            else assertFalse("$mode: $hold", hold.getBoolean("ok"))
+            if (mode != Mode.DryRun) assertFalse("$mode: $release", release.getBoolean("ok") && release.getJSONObject("observed").getString("via") != "noop")
+            Thread.sleep(500)
+            assertEquals("$mode", "board: tray", boardSays())
+            assertTrue(d.hands.held.isEmpty())
+            runBlocking { d.session.close() }
+        }
+        refused("bad_command") { act(Hands(s, fixtureT), Gesture.Hold(500.0, 1000.0), Mode.Background) }
+    }
+
+    /** A move whose path crosses what the model may not touch is refused, and the finger stays down where it was. */
+    @Test fun aMoveWhosePathLeavesTheScopeIsRefusedAndTheFingerStays() {
+        val b = board()
+        val h = Hands(s, null)
+        act(h, Gesture.Hold(b.tray().first, b.tray().second), Mode.Drive)
+        act(h, Gesture.Move(b.cell(3, 1).first, b.cell(3, 1).second), Mode.Drive)
+        saw("board: over 3,1")
+        // An own window across the way to the right-hand column (tall: the system places it lower by the status bar).
+        val (x3, y3) = b.cell(3, 3)
+        overlays += Device.addOverlay(s, Rect((x3 - 130).toInt(), (y3 - 400).toInt(), (x3 - 70).toInt(), (y3 + 400).toInt()), 0xFF00FF00.toInt())
+        waitFor("overlay listed", 5_000) { s.readWindows()?.any { it.pkg == s.packageName }?.takeIf { it } }
+        refused("off_target_window") { act(h, Gesture.Move(x3, y3), Mode.Drive) }
+        refused("off_target_window") { act(h, Gesture.Move(b.first + 450, 5_000.0), Mode.Drive) }
+        Thread.sleep(500)
+        assertEquals("board: over 3,1", boardSays())
+        assertEquals(listOf("mouse_left"), h.held)
+        act(h, Gesture.Release, Mode.Drive)
+        saw("board: in 3,1")
+    }
+
+    /** Rule 5: `hold mouse` aimed at the bubble (and at an own window) is refused, and nothing goes down. */
+    @Test fun rule5_aHoldOnTheBubbleIsRefused() {
+        board()
+        val ov = s.overlay!!
+        try {
+            Device.onMain { ov.showBubble(true) }
+            val r = waitFor("the bubble", 5_000) {
+                var at: Rect? = null
+                Device.onMain { at = IntArray(2).also(ov.bubble.root::getLocationOnScreen).let { Rect(it[0], it[1], it[0] + ov.bubble.root.width, it[1] + ov.bubble.root.height) } }
+                at?.takeIf { !it.isEmpty && s.ownRects.any { o -> o.contains(it) } }
+            }
+            val h = Hands(s, null)
+            refused("off_target_window") { act(h, Gesture.Hold(r.exactCenterX().toDouble(), r.exactCenterY().toDouble()), Mode.Drive) }
+            assertTrue(h.held.isEmpty())
+        } finally {
+            Device.onMain { ov.showBubble(false) }
+            s.ownRects = emptyList()
+        }
+    }
+
+    /**
+     * Rule 11: with the screen off a held finger counts as up and nothing is dispatched, not even its let-go;
+     * when the screen is usable again the finger is sent back where it went down, dropping nothing.
+     */
+    @Test fun rule11_screenOffWhileHeldDispatchesNothingAndCountsTheFingerUp() {
+        val b = board()
+        val sent = java.util.concurrent.atomic.AtomicInteger()
+        val h = Hands(s, null).apply { dispatcher = { g, cb -> sent.incrementAndGet(); s.dispatchGesture(g, cb, null) } }
+        act(h, Gesture.Hold(b.tray().first, b.tray().second), Mode.Drive)
+        act(h, Gesture.Move(b.cell(1, 2).first, b.cell(1, 2).second), Mode.Drive)
+        saw("board: over 1,2")
+        val before = sent.get()
+        try {
+            shell("input keyevent KEYCODE_SLEEP")
+            waitFor("screen off", 10_000) { (!s.screenUsable()).takeIf { it } }
+            assertEquals(listOf("mouse_left"), runBlocking { h.letGo() }) // the task stopping now
+            assertTrue("still counted down", h.held.isEmpty())
+            act(h, Gesture.Hold(b.tray().first, b.tray().second), Mode.Drive).let { fail("held with the screen off: $it") }
+        } catch (e: DeviceError) {
+            assertEquals(SCREEN_OFF, e.error)
+            assertEquals("dispatched with the screen off", before, sent.get())
+        } finally {
+            awake()
+        }
+        // Off a moment only, the system has not cancelled the touch: the piece is still held. Once the screen is
+        // usable the next let-go (or line) sends the finger back.
+        val back = boardSays()
+        assertEquals(emptyList<String>(), runBlocking { h.letGo() })
+        val seen = watchBoard(2_000)
+        Log.i(TAG, "verify: screen off a moment while held: the read-out said '$back' when it came on; after the let-go $seen")
+        assertEquals("board: tray", seen.last())
+        assertTrue("$seen", seen.none { it.startsWith("board: in") })
+        assertTrue(sent.get() > before)
     }
 
     @Test fun backgroundScrollMovesTheWheelByOne() {

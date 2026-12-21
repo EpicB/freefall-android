@@ -13,7 +13,7 @@ android {
         applicationId = "freefall.android"
         minSdk = 34
         targetSdk = 36
-        versionCode = 10
+        versionCode = 11
         versionName = "0.2"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

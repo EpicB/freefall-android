@@ -311,7 +311,7 @@ class FreefallService : AccessibilityService() {
             val watch = Watch()
             val screen = Screen(this, target)
             val session = Session(
-                SessionConfig(b.token, display.width(), display.height(), mode, target?.label, driveConsent),
+                SessionConfig(b.token, display.width(), display.height(), mode, target?.label, driveConsent, heldMaxMs = Tuning.HELD_MAX_MS),
                 LoopbackTransport(b.port), screen, screen, Hands(this, target), watch, consentStore, scope,
             )
             // Also when this call is cancelled while the user is asked for consent: no session stays open.

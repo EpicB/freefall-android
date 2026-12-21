@@ -32,7 +32,7 @@ def test_planner_prompt_is_for_a_phone(space):
     assert "operates an Android phone" in p
     for want in ('open "', "press back", "press home", "click X Y right", "Black areas"):
         assert want in p, want
-    for desktop in ("cmd+", "ctrl+", "menu bar", "hold mouse", "move X Y", "copy X Y", "Spotlight"):
+    for desktop in ("cmd+", "ctrl+", "menu bar", "copy X Y", "Spotlight"):
         assert desktop not in p, desktop
     # Without the app client flag the prompt is the same: it carries open itself.
     assert system_prompt(space, platform="android") == p
@@ -205,3 +205,137 @@ def test_scroll_amounts_are_converted_on_the_grid_only_for_android(monkeypatch, 
     command, context = _grid_scroll(monkeypatch, platform, "scroll 500 500 -100 100")
     assert command == expected
     assert said in context
+
+
+# ---- Phase 11 (clients/android/PLAN-v2.md): a finger that stays down, placing things exactly ----
+
+PLACING = (
+    "Placing something exactly (a game piece, a slider, an item in a list): move to it, hold mouse, "
+    "move to where it should go, and end the turn with the finger still down. In the next screenshot "
+    "find the thing itself: many apps draw it above the finger, and games mark where it would land. "
+    "If that is not the place, move again by the difference; when it is, release mouse. For a thing "
+    "that must be pressed long before it moves, write wait 600 after hold mouse. Use drag for a quick swipe."
+)
+GAMES = "Games: one move per turn, then look. wait while things still move. Keep what you learn in a note"
+HOLD_LINES = (
+    "move X Y                  (aims at a point without touching the screen)\n",
+    "hold mouse                (puts the finger down where you last aimed or tapped; it stays down into the next turn)\n",
+    "release mouse             (lifts the finger where it is)\n",
+)
+
+
+@pytest.mark.parametrize("space", ["pixels", "norm1000"])
+def test_android_prompt_has_the_held_finger_lines_and_paragraphs(space):
+    p = system_prompt(space, platform="android")
+    for want in HOLD_LINES + (PLACING, GAMES, "If the game needs faster reactions than this allows, say so and stop."):
+        assert want in p, want
+
+
+@pytest.mark.parametrize("space", ["pixels", "norm1000"])
+@pytest.mark.parametrize("desktop", ["macos", "windows", "linux"])
+def test_desktop_prompts_have_no_phone_placing(space, desktop):
+    # Phase 11 changed only the phone's prompt: the desktop keeps its own hold mouse wording.
+    for kw in ({}, {"guide": True}, {"elements": True}):
+        p = system_prompt(space, platform=desktop, **kw)
+        for phone in HOLD_LINES + (PLACING, GAMES, "the finger"):
+            assert phone not in p, (kw, phone)
+
+
+DRAG = ["move 10 72", "hold mouse", "move 70 74"]
+
+
+def test_an_android_drive_session_lets_hold_through_after_a_move_and_lets_go(monkeypatch):
+    from test_let_go_where_pressed import _drive
+    import json
+
+    from test_gate_round3 import LOW
+    from test_server import client, send
+
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": 1.0}))
+
+    async def go():
+        ran = []
+        async with client(mode="drive", platform="android", drive_consent=True) as (ws, s):
+            work = asyncio.create_task(s.call("act", lines=DRAG))
+            await _drive(ws, ran, work.done, lambda line, ran: True)
+            return ran, await work
+
+    ran, said = asyncio.run(go())
+    assert all("ok" in line for line in said), said
+    assert ran == DRAG + ["move 10 72", "release mouse"], ran
+
+
+def _android_run(monkeypatch, script, ack, step_done=0.0):
+    """A planner run in an Android Drive session; the fake client runs and
+    acknowledges each line unless `ack(line, ran, ws, s)` returns False."""
+    import json
+
+    from freefall.providers.fake import FakeProvider
+    from test_gate_round3 import LOW
+    from test_let_go_where_pressed import _recv
+    from test_server import client, send
+
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setattr("freefall.brain.loop.LET_GO_TIMEOUT_S", 0.3)
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": LOW, "step_done": step_done}))
+    planner = FakeProvider(script=[script])
+    monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)
+    # A stand-in for a real model, as in test_background_recovery.py: a scripted
+    # (fake:) planner runs in dry-run only. No real key; nothing leaves the machine.
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+
+    async def go():
+        ran, states = [], []
+        async with client(mode="drive", platform="android", drive_consent=True) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"
+            await send(ws, "input.text.append", text="Put the piece in its place.")
+            async with asyncio.timeout(10):
+                while not states or states[-1] not in ("done", "stopped", "failed"):
+                    event = await _recv(ws, 0.1)
+                    if not event:
+                        continue
+                    if event["type"] == "task.updated":
+                        states.append(event["data"]["state"])
+                    if event["type"] == "computer.commands":
+                        for c in event["data"]["cmds"]:
+                            ran.append(c["line"])
+                            if await ack(c["line"], ran, ws, s):
+                                await send(ws, "computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)])
+            while event := await _recv(ws, 0.3):
+                if event["type"] == "computer.commands":
+                    ran.extend(c["line"] for c in event["data"]["cmds"])
+            return ran, states, s
+
+    return asyncio.run(go())
+
+
+async def _yes(line, ran, ws, s):
+    return True
+
+
+def test_an_android_run_ending_held_sends_the_move_back_and_the_release(monkeypatch):
+    ran, states, _ = _android_run(monkeypatch, "\n".join(DRAG) + '\ndone "placed"\n', _yes, step_done=1.0)
+    # The task's last line, then the brain's own let-go, carried out like any other line.
+    assert ran == DRAG + ['done "placed"', "move 10 72", "release mouse"], (ran, states)
+    assert states[-1] == "done"
+
+
+def test_the_brain_forgets_the_held_finger_when_the_client_lets_go(monkeypatch):
+    # The phone let go by itself (Stop, HELD_MAX_MS, a touch, the screen off) and
+    # said so in a nack: the job stops, and nothing on the brain's side still
+    # holds the button, so the next task starts with the finger up.
+    from test_server import send
+
+    async def nack_after_the_drag(line, ran, ws, s):
+        if line == "move 70 74":
+            await send(ws, "computer.input.nack", scope="user-input", cmd_ids=[], released=["mouse_left"])
+            return False
+        return True
+
+    ran, states, s = _android_run(monkeypatch, "\n".join(DRAG) + "\nwait 5000\n", nack_after_the_drag)
+    # The brain still sends its let-go, which the phone, with no finger down, takes as noops.
+    assert ran == DRAG + ["move 10 72", "release mouse"] and states[-1] == "stopped", (ran, states)
+    assert s.held == set()
+    brain = s.brain()
+    assert brain._held_at is None and not brain.gate.mouse_held() and brain.executor.held.button is None
