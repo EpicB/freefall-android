@@ -42,6 +42,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 import org.json.JSONObject
 import org.junit.After
 import org.junit.AfterClass
@@ -201,11 +203,163 @@ class ActingTest {
     @Test fun driveScrollLongerThanTheWheelStillMovesIt() {
         val (w, _) = wheels()
         // DY < 0: the finger goes down at the centre and moves down, well past the wheel's edge (the
-        // screen has room below, so the stroke is not slid back off the wheel).
+        // screen has room below, so this is one stroke).
         val dy = -w.rect[3] * 2
         act(Hands(s, fixtureT), Gesture.Scroll(w.cx(), w.cy(), 0, dy), Mode.Drive)
         val got = waitFor("the wheel moved", 3_000) { hours().takeIf { it != 12 } }
         Log.i(TAG, "verify: a scroll of $dy px on a ${w.rect[3]} px wheel moved hours 12 -> $got")
+    }
+
+    // ---- phase 10 fix: strokes from the model's point ------------------------------------------
+
+    private fun scrolled() = nodeSaying("scrolled ").title!!.removePrefix("scrolled ").trim().toInt()
+    private fun display() = s.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+
+    /** Runs a Drive scroll and logs its strokes: how many, how long each, the gaps between them. */
+    private fun strokes(h: Hands, g: Gesture.Scroll, what: String): Int {
+        val log = mutableListOf<Long>()
+        h.strokeLog = log
+        assertEquals("hid-events", act(h, g, Mode.Drive))
+        h.strokeLog = null
+        val n = log.size / 2
+        val took = (0 until n).map { log[2 * it + 1] - log[2 * it] }
+        val gaps = (1 until n).map { log[2 * it] - log[2 * it - 1] }
+        Log.i(TAG, "verify: $what: $n stroke(s), each ${took} ms, gaps ${gaps} ms")
+        return n
+    }
+
+    /**
+     * A scroll longer than the room in front of the point, on a wheel: strokes from its centre, both
+     * ways. Between strokes the wheel starts settling to the nearest value, and the next touch stops
+     * it where it is, so the result is checked to one value.
+     */
+    @Test fun driveScrollOverlongMovesTheWheelByAboutTheValues() {
+        for (sign in listOf(1, -1)) {
+            val (w, _) = wheels()
+            val pitch = w.rect[3] / 3.0
+            val dy = sign * w.rect[3] * 2 // six values
+            if (sign < 0) {
+                // The screen has room below for one stroke: an edge 150 px under the wheel makes it several.
+                val d = display()
+                s.ownRects = listOf(Rect(d.left, w.rect[1] + w.rect[3] + 150, d.right, d.bottom))
+            }
+            val n = strokes(Hands(s, fixtureT), Gesture.Scroll(w.cx(), w.cy(), 0, dy), "wheel scroll of $dy px at its centre")
+            s.ownRects = emptyList()
+            Thread.sleep(1500) // settled
+            val got = hours()
+            Log.i(TAG, "verify: wheel scroll of $dy px (${dy / pitch} values) in $n strokes: hours 12 -> $got")
+            assertTrue("more than one stroke: $n", n > 1)
+            val moved = got - 12
+            assertTrue("moved $moved for ${dy / pitch}", moved * sign > 0 && abs(moved - dy / pitch) <= 1.0)
+        }
+    }
+
+    @Test fun driveScrollLongerThanTheRoomIsDoneInStrokes() {
+        play()
+        val h = Hands(s, fixtureT)
+        val r = nodeSaying("row 4")
+        val asked = 2000
+        val n = strokes(h, Gesture.Scroll(r.cx(), r.cy(), 0, asked), "list scroll of $asked px")
+        Thread.sleep(300)
+        val y = scrolled()
+        Thread.sleep(1000)
+        val later = scrolled()
+        Log.i(TAG, "verify: list scroll asked $asked px in $n strokes, scrolled $y px, $later px 1 s later")
+        assertTrue("more than one stroke: $n", n > 1)
+        assertTrue("scrolled $y for $asked", y in asked - 8..asked + 8)
+        assertEquals("the list kept rolling", y, later)
+    }
+
+    @Test fun driveScrollWithAlmostNoRoomInFrontStillMoves() {
+        play()
+        val h = Hands(s, fixtureT)
+        val r = nodeSaying("row 4")
+        act(h, Gesture.Scroll(r.cx(), r.cy(), 0, 400), Mode.Drive)
+        Thread.sleep(300)
+        val before = scrolled()
+        // The edge of what may be touched 10 px below the point, the way the finger heads (DY < 0: down).
+        val d = display()
+        s.ownRects = listOf(Rect(d.left, r.cy().toInt() + 10, d.right, d.bottom))
+        val n = strokes(h, Gesture.Scroll(r.cx(), r.cy(), 0, -300), "list scroll of -300 px, 10 px of room in front")
+        s.ownRects = emptyList()
+        Thread.sleep(300)
+        val moved = before - scrolled()
+        Log.i(TAG, "verify: almost no room in front: $n strokes moved the list $moved px")
+        // Every stroke is the smallest one (slop + SWIPE_MIN_PX long, ending inside the scope), so the finger
+        // went down within that of the point; one long stroke slid back would have moved about 300 px.
+        assertEquals(Tuning.SWIPE_STROKES_MAX, n)
+        assertTrue("moved $moved", moved > 0 && moved <= Tuning.SWIPE_STROKES_MAX * Tuning.SWIPE_MIN_PX + 8)
+    }
+
+    @Test fun driveScrollOfAFewPixelsIsRaisedNotRefused() {
+        play()
+        val h = Hands(s, fixtureT)
+        val r = nodeSaying("row 4")
+        act(h, Gesture.Scroll(r.cx(), r.cy(), 0, 5), Mode.Drive)
+        Thread.sleep(300)
+        val y = scrolled()
+        Log.i(TAG, "verify: a scroll of 5 px moved the list $y px")
+        assertTrue("scrolled $y", y in 1..Tuning.SWIPE_MIN_PX + 8)
+        refused("bad_command") { act(h, Gesture.Scroll(r.cx(), r.cy(), 0, 0), Mode.Drive) }
+    }
+
+    /**
+     * A stock NumberPicker steps one value every 300 ms once a touch in its upper or lower third has not
+     * crossed the touch slop by the long-press time: a tiny scroll there must cross it well before.
+     */
+    @Test fun driveTinyScrollDoesNotStepTheWheel() {
+        val (w, _) = wheels()
+        val pitch = w.rect[3] / 3.0
+        val h = Hands(s, fixtureT)
+        val longPress = android.view.ViewConfiguration.getLongPressTimeout()
+        for ((what, y) in listOf("lower" to w.cy() + pitch, "upper" to w.cy() - pitch)) {
+            val log = mutableListOf<Long>()
+            h.strokeLog = log
+            act(h, Gesture.Scroll(w.cx(), y, 0, 5), Mode.Drive)
+            h.strokeLog = null
+            val move = log[1] - log[0] - Tuning.SWIPE_STILL_MS
+            Thread.sleep(1500)
+            Log.i(TAG, "verify: a scroll of 5 px in the wheel's $what third: move ~$move ms, hours ${hours()}, keyboard ${keyboardUp()}")
+            assertEquals("a tiny scroll in the $what third stepped the wheel", 12, hours())
+            // The whole move, and so the touch slop, is done well before the long-press time. On this emulator
+            // (slop 21 px) even a 700 ms move crosses the slop at about 375 ms and the wheel does not step; at
+            // density 560 (slop 28 px, as on denser phones) it stepped 12 -> 13 (README, "Device facts").
+            assertTrue("the move took $move ms, the long-press time is $longPress ms", move < longPress / 2)
+        }
+        // One pitch from the centre (the middle third, where a long press would make the wheel ignore moves).
+        act(h, Gesture.Scroll(w.cx(), w.cy(), 0, pitch.toInt()), Mode.Drive)
+        waitFor("wheel 13", 3_000) { hours().takeIf { it == 13 } }
+        Thread.sleep(1000)
+        assertEquals(13, hours())
+    }
+
+    /**
+     * Rule 7: Stop waits for a gesture's lift, so the lift never waits without end. A dispatcher that
+     * takes the gesture and never answers: cancelling returns within the parts' time and the margins.
+     */
+    @Test fun rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop() = withScope { scope ->
+        val silent: (android.accessibilityservice.GestureDescription, android.accessibilityservice.AccessibilityService.GestureResultCallback) -> Boolean = { _, _ -> true }
+        val bound = 300 + Tuning.SWIPE_STILL_MS + 2 * Tuning.GESTURE_CALLBACK_MARGIN_MS + 500
+        // Cancelled while the first part is out.
+        val job = scope.launch { Finger(s, 500.0, 1000.0, silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
+        Thread.sleep(100)
+        val t0 = android.os.SystemClock.uptimeMillis()
+        job.cancel()
+        val ended = runBlocking { withTimeoutOrNull(5_000) { job.join() } } != null
+        val took = android.os.SystemClock.uptimeMillis() - t0
+        Log.i(TAG, "verify: Stop during a gesture never answered returned after $took ms (bound $bound)")
+        assertTrue("Stop waited $took ms", ended && took <= bound)
+        // Not cancelled: a late answer is not a failure, so the part waits for it; Stop still ends that wait.
+        val job2 = scope.launch { Finger(s, 500.0, 1000.0, silent).use { to(500.0, 1200.0, 300, more = true); to(500.0, 1200.0, 200, more = false) } }
+        Thread.sleep(300 + Tuning.GESTURE_CALLBACK_MARGIN_MS + 500)
+        val waiting = job2.isActive
+        val t1 = android.os.SystemClock.uptimeMillis()
+        job2.cancel()
+        val ended2 = runBlocking { withTimeoutOrNull(5_000) { job2.join() } } != null
+        val took2 = android.os.SystemClock.uptimeMillis() - t1
+        Log.i(TAG, "verify: a part never answered, not cancelled: still waiting $waiting; Stop then returned after $took2 ms")
+        assertTrue("the part stopped waiting without Stop", waiting)
+        assertTrue("Stop waited $took2 ms", ended2 && took2 <= bound)
     }
 
     @Test fun backgroundScrollMovesTheWheelByOne() {

@@ -67,7 +67,10 @@ object Tuning {
     const val TEXT_LIMIT = 200
 
     // ---- acting (Phase 5) ----
-    /** Every gesture is at most this long, all its parts together (Stop waits for one at most this long, plus the lift). */
+    /**
+     * Every gesture is at most this long, all its parts together (Stop waits for one at most this long, plus
+     * the lift, each part with [GESTURE_CALLBACK_MARGIN_MS] at most). A scroll in strokes is one gesture per stroke.
+     */
     const val GESTURE_MAX_MS = 1000L
     const val TAP_MS = 60L
     /** Added to the platform's long-press timeout so the app surely sees a long press. */
@@ -75,17 +78,39 @@ object Tuning {
     /** Between the two taps of a double tap, well under the platform's 300 ms double-tap timeout. */
     const val DOUBLE_TAP_GAP_MS = 100L
     const val DRAG_MS = 600L
-    /** A scroll's move, at a steady speed (Phase 10: the first part of two). */
+    /** A scroll stroke's move, at a steady speed (Phase 10: the first part of two), takes at most this long. */
     const val SWIPE_MS = 700L
+    /**
+     * The move's time follows its length: this many ms per pixel, at least [SWIPE_FAST_MS], at most
+     * [SWIPE_MS]. A short stroke at the full [SWIPE_MS] crosses the touch slop only after 360 to 410 ms,
+     * the long-press time: a stock NumberPicker then opens its keyboard or steps a value every 300 ms,
+     * a list row with a long-click action gets a long press. Phase 10's scrolls were exact from about
+     * 0.25 to 1.2 px/ms; 2 ms per pixel is 0.5 px/ms.
+     */
+    const val SWIPE_MS_PER_PX = 2.0
+    const val SWIPE_FAST_MS = 100L
     /**
      * Then the finger stays still this long before it lifts, so the view sees no speed and nothing flings
      * (a pointer still for more than 40 ms has no velocity). Also the still lift after a cancelled gesture.
+     * 200, not the 40 that would do on the emulator: margin for a phone whose touch events arrive late.
      */
-    const val SWIPE_STILL_MS = 150L
+    const val SWIPE_STILL_MS = 200L
     /** Finger travel per pixel of scroll asked for, beyond the touch slop (measured on the fixture: README, "Device facts"). */
     const val SWIPE_PER_PX = 1.0
-    /** Least travel beyond the touch slop for a swipe to scroll at all. */
+    /** Least travel beyond the touch slop for a swipe to scroll at all; a smaller scroll is raised to it. */
     const val SWIPE_MIN_PX = 20
+    /**
+     * A scroll longer than the room in front of the model's point is done in strokes, one after another,
+     * each from that point: at most this many. More than that moves less than asked (README, "Known limits").
+     */
+    const val SWIPE_STROKES_MAX = 5
+    /**
+     * A part of a gesture whose end the system has not reported this long after its own time is taken as
+     * ended, when lifting a finger, so Stop never waits for a callback that does not come (rule 7). Only the
+     * lift is bounded: the answer comes on the main thread, seen busy 4.4 s once on the emulator while an app
+     * started, and a bound on every part turned that late answer into a failed scroll.
+     */
+    const val GESTURE_CALLBACK_MARGIN_MS = 500L
     /** A stroke is checked against the scope every this many pixels. */
     const val PATH_STEP_PX = 8
     /** How long type, return and delete wait for a field to take the focus. */

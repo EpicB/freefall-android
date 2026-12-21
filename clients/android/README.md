@@ -164,16 +164,17 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 ## The checks
 
 Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
-final state of phase 10 (21 Dec 2026), one after another after the last source change. The device
+final state of the phase 10 fix (21 Dec 2026), one after another after the last source change. The device
 suite runs against the release build, as `PLAN.md` asks; it installs both fixture apps first.
 
 | Check | Command | Result |
 |---|---|---|
 | `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 14s; 42 tests, 0 failures |
-| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 131 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 6m 9s; result XML 129 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
-| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5235 passed, 49 skipped in 424.71s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
-| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase10.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies; versionCode 10, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56754361 bytes |
-| Install over v1 | `adb uninstall freefall.android`, `adb install dist/freefall-phase8.apk`, `adb install -r dist/freefall-phase10.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; the app then reported versionCode 10 and opened on `MainActivity`; then uninstalled |
+| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 137 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 6m 32s; result XML 135 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
+| The fix's tests, five times | the same, with the 11 scroll and finger tests of `ActingTest` as the class filter | 11 tests, 0 failures, each of five runs in a row |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5241 passed, 49 skipped in 424.38s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase10.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies; versionCode 10, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56754357 bytes |
+| Install over v1 | `adb uninstall freefall.android`, `adb install dist/freefall-phase8.apk`, `adb install -r dist/freefall-phase10.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; the app then reported versionCode 10 and opened on `MainActivity`; then uninstalled (phase 10; not run again for the fix) |
 
 The review of phase 9, below, had 119 device tests and pytest 5230 passed; it is kept for the record.
 
@@ -203,7 +204,7 @@ release run; `:core` tests: the `:core:test` run).
 | 4 Password fields never shown | `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks`, `…_aMovingPasswordFieldNeverShows`, `…_anUnreadableTreeGivesNoFrame`, `…_aPictureGoesWhereItsWindowIsOrNowhere`, `…_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`, `…_aSlowLookDoesNotShowAFieldThatLeftAndCameBack`, `…_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen`, `…_aWindowThatSlidesUpForTheKeyboardKeepsItsMask`, `…_passwordFieldsAreMaskedAndNotListed`, `…_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen`, `…_thePasswordFieldOfAMovingWindowNeverShows`; `OverlayTest.rule4_noMarkOverAPasswordField` |
 | 5 The app's own controls are off limits | `SeeingTest.rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames`, `…_ownWindowsAndRectsAreBlackAndNeverTheTarget`, `…_scopeCutsOwnWindowsAndExtraRects`; `OverlayTest.rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack`, `…_ownWindowsAreBlackInFramesAndInNoTable`; `ActingTest.rule5_tapOnOwnWindowIsRefused`, `…_textIsNotTypedIntoOwnEditor`; `VoiceTest.rule5_listeningOpensNoWindowAndTheBubbleStaysOwn`; `AppShellTest.rule5_theAppsScreenIsNeverSeenOrTouched` |
 | 6 Every confirmation gets an answer the user could see | `SessionTest.rule6_aQuestionThatCannotBeShownIsNo`, `…_noAnswerInTimeIsNo`, `…_noGestureRunsWhileAConfirmationIsUp`, `…_stopAnswersAnOpenQuestionWithNo`; `OverlayTest.rule6_aPillThatCannotShowIsNo`; `VoiceTest.rule6_rule3_speechAnswersNoQuestion` |
-| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10); `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
+| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10); `ActingTest.rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop` (phase 10 fix); `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
 | 8 Only the brain it started, on loopback | `SessionTest.rule8_aBrainWithoutTheProofGetsNothing`, `…_theSocketIsLoopbackOnly`; `RealBrainTest.rule8_aWrongTokenIsClosedByTheBrain` |
 | 9 API keys | `AppShellTest.rule9_aKeyGivenToTheBrainLandsNowhereElse`, `…_aKeyIsStoredEncryptedAndReadBack`, `…_nothingIsBackedUp`, `…_theAppsScreenSavesAndRemovesAKey` |
 | 10 This app scope | `ActingTest.rule10_keysAndTextGoOnlyToTheTargetsEditor`, `…_tapOnCoverIsRefusedInThisAppScope`; `SeeingTest.rule10_onlyTheTargetsPixelsAndElements` |
@@ -243,10 +244,14 @@ phase 10 release run. The first column shortens `PLAN.md`'s wording.
 - **A command whose `mode` this client does not know is dropped whole**: the message does not
   decode (`Protocol.kt`; `Session.readLoop` skips it), nothing acts and no result goes back. The
   protocol has the client's four modes today; it would take a later brain with a fifth.
-- **A long Drive scroll asked near an edge may not move a small control** (phase 10): when there
-  is not room for the whole stroke on the far side, the stroke slides back, and the finger then
-  goes down away from the model's point, perhaps off the control. Measured: on a wheel 473 px
-  tall near the top of the screen, a scroll of twice its height upward left it unchanged ("Known limits (phase 10)").
+- **A very long Drive scroll moves less than asked** (phase 10): a scroll that does not fit in the
+  room in front of the model's point is done in strokes from that point, at most five; more than
+  five strokes' worth moves five strokes' worth. A scroll asked at a point with almost no room in
+  front (at the edge of what may be touched) moves little: five strokes of 20 px. A long scroll on a
+  wheel can end one value off ("Known limits (phase 10)").
+- **The screen's edge** (*not verified*): a scroll or drag that the model itself starts at the
+  very edge of the screen may be taken by Android's gesture navigation (home, recents, back). The
+  client never moves a start there by itself; the prompt asks for the middle of the list.
 - The per-phase limits are listed in each phase's "Known limits": stored consent cannot be seen or
   withdrawn yet, a key or model is not checked until a task runs (phase 7); the pill's two places
   and the turned display (phase 6); a window that cannot be read stops every frame, and a task
@@ -1262,20 +1267,44 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
   rule 11 is checked again before every part after the first. A part the system cancels (a real
   touch, the screen going off) ends the gesture as `UserInterrupted`. `use { … }` always lifts the
   finger at the end, also when the work was cancelled: the lift is a short still part that
-  does not continue. Phase 11 can call `to` from several commands and `lift` later.
-- **A part that stays still** moves 1 px aside and back. Measured on the emulator: a part whose
-  path has one point (or ends where it began) sends no touch events and finishes at once, so the
-  lift came right after the move and lists were flung; and a part that continues after such a
-  part was cancelled by the system at once.
+  does not continue, sent after the part in flight ends (bounded, below). Phase 11 can call `to` from several commands and `lift` later.
+- **A part that stays still** moves 1 px back along the way the finger came, and returns: a pixel
+  of the path the guard checked. Measured on the emulator: a part whose path has one point (or
+  ends where it began) sends no touch events and finishes at once, so the lift came right after
+  the move and lists were flung; and a part that continues after such a part was cancelled by the
+  system at once. A finger whose first part is still has no such way and is an error; phase 11's
+  `hold mouse` must give it a checked neighbouring pixel.
+- **No wait without end for Stop** (rule 7). Stop waits for the lift, which runs in
+  `NonCancellable`. The lift's waits for the system's answer are bounded by the part's own time
+  plus `GESTURE_CALLBACK_MARGIN_MS` (500 ms); after that the finger is taken as up. A part that is
+  not cancelled waits for its answer as long as it takes, and Stop ends that wait: the answer
+  comes on the app's main thread, which in a full device run was busy for 4.4 s while the fixture
+  started, and with every part bounded a late answer failed one scroll in each of three full
+  runs. `Finger` takes its dispatch call as a parameter (the service's `dispatchGesture` by
+  default), so a test can give one that never answers.
 - **Drive scroll.** The finger goes down at the model's point and moves `amount × SWIPE_PER_PX`
-  plus the touch slop against the scroll in `SWIPE_MS` (700 ms), stays still for
-  `SWIPE_STILL_MS` (150 ms) and lifts. Nothing is flung: a list moves by the amount and a wheel
-  stops on a value. When the stroke would leave the visible scope ahead, its start slides back
-  along its line; it is shortened only when the room there is shorter than the stroke. Taps, long
-  presses, double taps and drags are one stroke, as before.
+  plus the touch slop against the scroll, stays still for `SWIPE_STILL_MS` (200 ms) and lifts.
+  Nothing is flung: a list moves by the amount and a wheel stops on a value. The move takes 2 ms
+  per pixel (`SWIPE_MS_PER_PX`), at least `SWIPE_FAST_MS` (100 ms), at most `SWIPE_MS` (700 ms):
+  a short stroke at 700 ms would cross the touch slop only near the long-press time, and a stock
+  `NumberPicker` then steps a value every 300 ms (upper and lower third) or opens its keyboard and
+  ignores the move (middle third). A scroll under `SWIPE_MIN_PX` (20 px) is raised to it; `scroll
+  … 0 0` is refused.
+- **Strokes.** When the amount plus the slop does not fit in the room in front of the point (inside
+  the scope, on the scroll's line), the scroll is done in strokes, one right after another, each
+  going down at the same point: `n = ceil(left / (room − slop))` strokes of `left / n` each,
+  recomputed before each stroke, at most `SWIPE_STROKES_MAX` (5); then the command returns `ok`
+  with what moved. Before every stroke after the first, rule 11 is checked and the scope is read
+  again; the point and the path are checked against it as for the first, and a refusal ends the
+  command. Stop between strokes sends no further stroke. The finger never goes down away from the
+  model's point, with one exception: when the room in front is less than the smallest stroke
+  (slop + 20 px), the start slides back by just the missing part, so at most slop + 20 px from the
+  point, and the scroll goes on in smallest strokes; "no room" is refused only when even that does
+  not fit. Taps, long presses, double taps and drags are one stroke, as before.
 - **Background scroll** is unchanged: one scroll action, which moves a picker by one value.
-- **The prompt** (`_ANDROID_PROMPT`) says the content moves by DY (DX) and nothing keeps rolling,
-  and has a paragraph on wheels and pickers (one pitch is one value, at most three per scroll,
+- **The prompt** (`_ANDROID_PROMPT`) says X Y is the middle of the list, page or wheel to move
+  (a scroll started at the screen's edge can be taken by Android's edge gestures), the content
+  moves by DY (DX) and nothing keeps rolling, and has a paragraph on wheels and pickers (one pitch is one value, at most three per scroll,
   tap the neighbour, type when a field is offered, read the value and AM/PM before saving).
 - **Scroll amounts on the 0–1000 grid.** In Android sessions DX converts like X and DY like Y,
   and the grid note and the `Screenshot:` line say so (`GRID_AMOUNTS_NOTE`, `build_context(…,
@@ -1305,10 +1334,21 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
 
 ### Where phase 10 differs from PLAN-v2.md
 
-- A part that stays still is not a path with one point: it moves 1 px aside and back (measured,
-  above). The plan's reason ("a pointer that has not moved for 40 ms is stopped") still holds for
+- A part that stays still is not a path with one point: it moves 1 px back along its way and
+  returns (measured, above). The plan's reason ("a pointer that has not moved for 40 ms is stopped") still holds for
   the result: the lift has no speed.
-- `SWIPE_MAX_PX` is gone: a stroke is shortened only for room, as the plan's step 3 says.
+- `SWIPE_MAX_PX` is gone. The plan's step 3 says to slide a stroke that would leave the scope back
+  along its line. That put the finger down away from the model's point: off a wheel near the top
+  of the screen (a positive DY of twice its height left it unchanged), and with a large amount at
+  the far edge of the scope, such as the bottom of the display, where a swipe up is Android's own
+  home or recents gesture. Instead (the phase 10 fix) the finger goes down at the model's point
+  and a scroll that does not fit is done in up to five strokes from there; only when the room in
+  front is less than the smallest stroke does the start slide back, by at most slop + 20 px.
+- The plan has one `SWIPE_MS` for every stroke; the move's time now follows its length (2 ms per
+  px, 100 to 700 ms), so a short stroke crosses the touch slop long before the long-press time.
+  `SWIPE_STILL_MS` is 200, not 150: margin for a phone whose events arrive late.
+- The desktop prompts (`_TEMPLATE`) are as before phase 10: the phase first reworded their scroll
+  line too, and the fix put it back; `test_desktop_scroll_line_is_as_it_was` checks it.
 - `GRID_NOTE` itself is unchanged; Android sessions use `GRID_AMOUNTS_NOTE`, which is `GRID_NOTE`
   with the scroll amounts added, so desktop prompts stay byte for byte the same.
 - Only Drive scroll uses parts. Tap, long press, double tap and drag are one stroke as in v1;
@@ -1324,12 +1364,21 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
 
 ### Known limits (phase 10)
 
-- **A long scroll near an edge.** On the fixture's hours wheel (473 px tall, near the top of the
-  screen), scrolls with a positive DY of 2, 2.5, 3 and 3.5 times its height (the finger moving
-  up) asked at its centre left it unchanged: above the wheel there was not room for the stroke,
-  so its start slid back more than 500 px down, off the wheel. The other way, a scroll of twice
-  its height (−946 px) moved it six values. The model sees the result in its next screenshot;
-  scrolls of up to three values, as the prompt asks, moved it exactly in both directions.
+- **More than five strokes' worth moves less than asked.** A scroll is at most five strokes from
+  the model's point; what is left after them is not done, and the command still answers `ok`.
+- **Almost no room in front moves little.** At a point closer than slop + 20 px to the edge of
+  what may be touched, the way the finger heads, each stroke is the smallest one: the scroll moves
+  at most 5 × 20 px (measured: 100 px of 300 asked).
+- **A long scroll on a wheel can end one value off.** Between strokes the wheel starts settling
+  to the nearest value (an 800 ms animation that the next touch stops where it is). It was exact
+  in every run here ("Device facts"), but the test allows one value. Scrolls of up to three
+  values, as the prompt asks, are one stroke and exact.
+- **The screen's edge** (*not verified*): a scroll or drag the model itself starts at the very
+  edge of the screen may be taken by Android's gesture navigation. The client never chooses such a
+  start. The test emulator uses gesture navigation, but no edge swipe was tried.
+- **Speeds above those measured in phase 10.** A long stroke moves up to about 1.5 px/ms (a
+  1021 px stroke in 700 ms); phase 10 measured lists exact up to 1.2 px/ms, and the fix measured
+  them exact at 1.46 px/ms. A real phone was not tried.
 - Nothing was tried on a real phone, nor on MagicOS's own wheels.
 - The last-task record is lost when the service stops (the plan's "memory only").
 
@@ -1900,7 +1949,44 @@ or from a probe test run during the phase and deleted afterwards.
   after the last. A tap 157 px below or above
   its centre moved it one value. A positive DY moves it to the value shown below the middle.
 - **A scroll longer than the wheel:** −946 px (twice its height) asked at its centre moved it 12 →
-  6. The other way it did not move: see "Known limits (phase 10)".
+  6 in one stroke (the screen has room below).
+
+The phase 10 fix (strokes from the model's point, the move's time following its length, the still
+part 200 ms; `ActingTest`, tag `ActingTest`, six runs: one debug, five release, the same numbers
+in each unless a range is given):
+
+- **Strokes on the wheel.** +946 px (six values, the finger moving up) at the hours wheel's
+  centre: 4 strokes of about 717 ms each (a move of about 517 ms and the 200 ms still part), 1 to
+  18 ms between one stroke's end and the next one's start; 12 → 18 in all six runs. −946 px with
+  the edge of the scope put 150 px under the wheel (an own rect, so that the scroll needs strokes):
+  3 strokes of about 875 ms, 4 to 18 ms apart; 12 → 6 in all six runs. Before the fix +946 px left
+  the wheel unchanged. The test allows one value off (the wheel settles between strokes).
+- **Strokes on the list.** 2000 px at row 4: 2 strokes of about 902 ms (1021 px moves in 700 ms,
+  1.46 px/ms), 1 or 2 ms apart; the list moved exactly 2000 px and was there 1 s later.
+- **Almost no room in front.** With the scope's edge 10 px below the point and the finger heading
+  down (−300 px, the list at 400): 5 strokes of about 302 ms (the smallest, 41 px each; the room
+  ahead is counted in 8 px steps, 8 px here, so each started 33 px above the point), 1 or 2 ms apart; the list moved 100 px. Every stroke ends inside
+  the scope and is 41 px long, so it went down within slop + 20 px of the point.
+- **A tiny scroll.** 5 px is raised to 20 px: the list moved exactly 20 px (a 41 px stroke in
+  100 ms). `scroll … 0 0` is `bad_command`.
+- **No stepping wheel.** A 5 px scroll in the hours wheel's lower third and in its upper third: a
+  move of 100 to 112 ms, the wheel stayed at 12, no keyboard (the fixture's wheels block focus,
+  so their keyboard cannot show anyway). The same with the old fixed 700 ms move: unchanged at
+  this emulator's density (slop 21 px: the slop is crossed after about 375 ms, before the 400 ms
+  long-press time); at `wm density 560` (slop 28 px, as on denser phones; put back afterwards) the
+  wheel stepped 12 → 13, and with the fix it stayed at 12. One pitch at the centre still moves
+  exactly one value, and 1, 2 and 3 pitches both ways are still exact; the list still moves
+  exactly 20, 400 and 2000 px.
+- **A gesture the system never answers** (a test dispatcher that takes it and never calls back):
+  Stop during the first part (300 ms) returned after 700 to 702 ms (the part's time plus the 500 ms
+  margin, less the 100 ms already gone); not cancelled, the part was still waiting 1300 ms after
+  it began, and Stop then returned after 0 or 1 ms (the lift's bound had passed, so nothing more
+  was sent).
+- **A late answer.** In three full release runs with every part's wait bounded (500 ms past its
+  time, then 2000 ms twice) one tiny scroll each failed with `bad_command: the system did not finish
+  the gesture`. A logged run showed why: the first part was sent while the app's main thread was
+  busy, its answer came 4341 ms after it was sent, together with the input-method calls queued on
+  that thread. So only the lift's waits are bounded now.
 - **Background:** the scroll action on the wheel moved it by one (12 → 13).
 - **Stop's height** in the bubble: 126 px. Before the phase 10 fix it was laid out at 103 px, and
   at 0 px under an 8-line error while Stop was held; now 126 px in both cases.
@@ -1915,7 +2001,7 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 129 tests (phase 10): `ActingTest` 33, `AppShellTest` 25,
+The suite is 135 tests (phase 10 fix): `ActingTest` 39, `AppShellTest` 25,
 `EmbeddedBrainTest` 4, `OverlayTest` 23, `SeeingTest` 26, `VoiceTest` 18. (Gradle's own last line says 131: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,

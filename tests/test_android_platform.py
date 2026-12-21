@@ -124,6 +124,8 @@ def test_android_prompt_says_how_wheels_move(space):
     p = system_prompt(space, platform="android")
     assert "nothing keeps rolling afterwards" in p
     assert "the finger goes down at X Y" in p
+    # A scroll started at the screen's edge can be taken by Android's edge gestures.
+    assert "X Y is the middle of the list, page or wheel to move" in p
     for want in (
         "DY equal to the distance between two neighbouring values moves the wheel one value towards the one below the middle",
         "the same distance negative moves it one value towards the one above",
@@ -136,6 +138,16 @@ def test_android_prompt_says_how_wheels_move(space):
     # The desktop prompts are as they were.
     for desktop in ("macos", "windows", "linux"):
         assert "Wheels and pickers" not in system_prompt(space, platform=desktop)
+
+
+@pytest.mark.parametrize("space", ["pixels", "norm1000"])
+@pytest.mark.parametrize("desktop", ["macos", "windows", "linux"])
+def test_desktop_scroll_line_is_as_it_was(space, desktop):
+    # Phase 10 reworded the scroll line for the phone only: a desktop scroll is a mouse wheel.
+    p = system_prompt(space, platform=desktop)
+    assert "scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)\n" in p
+    assert "the finger goes down" not in p
+    assert "the middle of the list, page or wheel" not in p
 
 
 def test_the_grid_note_names_scroll_amounts_only_for_android():

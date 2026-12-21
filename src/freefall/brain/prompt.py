@@ -52,7 +52,7 @@ move X Y
 click X Y [left|right|middle] [xN]
 double X Y
 drag X1 Y1 X2 Y2
-scroll X Y DX DY          (the finger goes down at X Y and the content moves by DY, and sideways by DX, in the same units as X Y; DY > 0 scrolls down; nothing keeps rolling afterwards)
+scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)
 type "text"               (types into the focused field; \\n for newline)
 press KEY[+KEY]           (e.g. press {modifier}+l, press return, press {modifier}+shift+t)
 hold KEY | release KEY    (modifiers only, release what you hold)
@@ -117,7 +117,7 @@ click X Y                 (tap)
 click X Y right           (long press)
 double X Y                (double tap)
 drag X1 Y1 X2 Y2          (swipe or drag from the first point to the second)
-scroll X Y DX DY          (the finger goes down at X Y and the content moves by DY, and sideways by DX, in the same units as X Y; DY > 0 scrolls down; nothing keeps rolling afterwards)
+scroll X Y DX DY          (X Y is the middle of the list, page or wheel to move; the finger goes down at X Y and the content moves by DY, and sideways by DX, in the same units as X Y; DY > 0 scrolls down; nothing keeps rolling afterwards)
 type "text"               (types into the focused field; tap the field first; \\n for newline)
 press back | press home | press return | press delete   (the only keys: Back, Home, Enter, delete the previous character)
 open "Name"               (start an app or switch to it: open "Settings", open "Chrome")
