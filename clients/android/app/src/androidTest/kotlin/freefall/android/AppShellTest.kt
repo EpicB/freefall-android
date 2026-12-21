@@ -70,6 +70,13 @@ class AppShellTest {
         /** The task and the text typed in it, for the on-disk check (made-up words, found nowhere else). */
         private const val TASK = "search the list for the made-up word"
         private const val TYPED = "Qorvexal"
+        /**
+         * For the last-task record (rule 14): made-up words, found nowhere else. New for each run: the log
+         * keeps lines from earlier runs (a failure message, say).
+         */
+        private val RUN_WORD = "zel" + (1..6).map { ('a'..'z').random() }.joinToString("")
+        private val LAST_TASK = "look the list over for the invented word $RUN_WORD"
+        private val LAST_TYPED = RUN_WORD.replaceFirstChar { it.uppercase() } + "vic"
         @JvmStatic @AfterClass fun restore() = Device.restoreSettings()
     }
 
@@ -757,5 +764,85 @@ class AppShellTest {
         val sent = brain.texts.toList().filter { t -> words.any { t.contains(it) } }
         assertTrue("own words went to the brain: $sent", sent.isEmpty())
         runBlocking { session.close() }
+    }
+
+    // ---- phase 10: longer tasks, the last task ---------------------------------------------
+
+    /** The running brain's limits, as android_brain keeps its Config. */
+    private fun limits(): Pair<Double, Int> {
+        val c = Python.getInstance().getModule("android_brain")["_config"]!!
+        return c["max_seconds"]!!.toDouble() to c["max_turns"]!!.toInt()
+    }
+
+    /**
+     * Longest task: 2 minutes adds nothing (the brain's own 120 s and turns), 5 and 15 minutes give
+     * minutes x 60 s and minutes x 8 turns; a value the test sets in brainConfig wins; a change restarts the brain.
+     */
+    @Test fun theBrainIsStartedWithTheChosenTaskLength() {
+        assertEquals(5, Settings(ctx).longestTask)
+        s.brainConfig = brainConfig("fake:demo")
+        val ports = mutableListOf<Int>()
+        for ((minutes, want) in listOf(2 to (120.0 to 0), 5 to (300.0 to 40), 15 to (900.0 to 120))) {
+            Settings(ctx).longestTask = minutes
+            ports += runBlocking { s.startedBrain() }.port
+            assertEquals("$minutes minutes", want, limits())
+        }
+        assertEquals("the same brain ran for every length: $ports", 3, ports.toSet().size)
+        assertEquals("an unchanged length restarted the brain", ports.last(), runBlocking { s.startedBrain() }.port)
+        s.brainConfig = JSONObject(brainConfig("fake:demo")).put("max_seconds", 30).toString()
+        runBlocking { s.startedBrain() }
+        assertEquals(30.0 to 120, limits())
+    }
+
+    /**
+     * Rule 14: the last task's record is in the service's memory: its lines with their results, typed
+     * text masked; it is in no file of the app and not in the system log; the app's screen shows it,
+     * copies it, and Clear forgets it.
+     */
+    @Test fun rule14_theLastTaskIsInMemoryOnlyAndCanBeCleared() = scripted("type #1 \"$LAST_TYPED\"\npress #2\n---\ndone \"found\"") {
+        val t = default()
+        s.lastTask = null
+        val done = java.util.concurrent.atomic.AtomicBoolean()
+        s.hooks = object : Hooks by ov {
+            override suspend fun consent(all: List<String>, new: List<String>) = true
+            override fun task(update: freefall.core.TaskUpdated) { ov.task(update); if (update.state == "done") done.set(true) }
+        }
+        runBlocking { s.task(LAST_TASK, Mode.Background, thisApp = true) }
+        waitFor("task done", 30_000) { done.get().takeIf { it } }
+        val text = waitFor("the record ended", 5_000) { s.lastTask?.text()?.takeIf { "Ended:" in it } }
+        Log.i(TAG, "verify: the last task record has ${text.lines().size} lines")
+        assertTrue(text, text.startsWith("Freefall 0.2, background, This app"))
+        assertTrue(text, "Request: $LAST_TASK" in text)
+        assertTrue(text, "type #1 \"…\" (${LAST_TYPED.length} chars): ok" in text)
+        assertTrue(text, "press #2: ok" in text)
+        assertTrue(text, "Ended: the task done, after " in text)
+        assertFalse("typed text in the record", LAST_TYPED in text)
+        // Nowhere on disk, nowhere in the log: neither the request nor the typed text.
+        runBlocking { s.shutdown() }
+        for (w in listOf(LAST_TASK, LAST_TYPED)) {
+            // The test's own script for the fake brain holds the typed word; it is the test's file, not the app's.
+            val found = filesHolding(w).filterNot { it.endsWith("/fake-script.txt") }
+            assertTrue("'$w' is in $found", found.isEmpty())
+            assertFalse("'$w' is in logcat", inLogcat(w))
+        }
+        // The app's screen: shown, copied on Copy, gone on Clear.
+        val a = app()
+        assertEquals(text, main { a.lastTask!!.text.toString() })
+        val clip = a.getSystemService(android.content.ClipboardManager::class.java)
+        try {
+            tapButton(a, "Copy")
+            assertEquals(text, waitFor("the copy", 5_000) { main { clip.primaryClip?.getItemAt(0)?.text?.toString() } })
+            tapButton(a, "Clear")
+            assertNull(s.lastTask)
+            assertEquals("No task since Freefall's service started.", main { a.lastTask!!.text.toString() })
+        } finally {
+            Device.onMain { clip.clearPrimaryClip() }
+        }
+    }
+
+    private fun tapButton(a: MainActivity, label: String) = Device.onMain {
+        val found = arrayListOf<View>()
+        a.window.decorView.findViewsWithText(found, label, View.FIND_VIEWS_WITH_TEXT)
+        found.filterIsInstance<android.widget.Button>().single { it.text == label }.performClick()
     }
 }

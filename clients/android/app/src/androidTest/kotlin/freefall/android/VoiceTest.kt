@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
+import android.util.Log
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.accessibility.AccessibilityNodeInfo
@@ -287,6 +288,79 @@ class VoiceTest {
         assertEquals(1, e.opened.get())
         assertNull("the box opened: the task was not the spoken one", main { ov.box })
         assertNull("Dry-run acted", query(t).value)
+    }
+
+    /**
+     * Rule 1, phase 10: Dry-run and Whole phone until the user picks; the bubble names the mode a spoken
+     * task will use; a pick in the box is remembered; fresh settings start over at Dry-run.
+     */
+    @Test fun rule1_dryRunUntilTheUserPicksAndThePickIsRemembered() {
+        default()
+        assertEquals(Mode.DryRun, Settings(ctx).mode)
+        assertFalse(Settings(ctx).thisApp)
+        // The overlay outlives a test: an earlier one can leave it Thinking. The brain's idle label makes it idle.
+        Device.onMain { ov.showBubble(true); ov.label("Listening", null) }
+        assertEquals("Spoken tasks: Dry-run", waitFor("the mode in the bubble", 5_000) { main { ov.bubble.step.text.toString().takeIf { it.isNotEmpty() } } })
+        assertNull("the hint is not a step", main { ov.step })
+        s.brainConfig = brainConfig("fake:demo")
+        pick(Mode.Guide, thisApp = false)
+        assertEquals(Mode.Guide, Settings(ctx).mode)
+        Device.clearAppData(ctx)
+        assertEquals(Mode.DryRun, Settings(ctx).mode)
+        assertFalse(Settings(ctx).thisApp)
+    }
+
+    /** Picks a mode and scope in the box and presses Go with a task. */
+    private fun pick(mode: Mode, thisApp: Boolean, task: String = "search for Jev") {
+        Device.onMain { ov.openBox() }
+        val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+        Device.onMain {
+            box.modes.getValue(mode).isChecked = true
+            (if (thisApp) box.thisApp else box.whole).isChecked = true
+            box.text.setText(task)
+        }
+        tap(box.go)
+        waitFor("the box closed", 5_000) { (main { ov.box } == null).takeIf { it } }
+    }
+
+    /**
+     * Drive picked in the box and Go: it is stored, the box reopens on it, and a spoken task runs in Drive. The
+     * brain refuses a scripted model in Drive (`Session.scripted_ok`, a safety check kept as it is), so the task
+     * shows it was given in Drive by the record's head and by that refusal (a Dry-run task would have started).
+     */
+    @Test fun aPickedModeIsRememberedForTheBoxAndForSpokenTasks() {
+        default()
+        s.brainConfig = brainConfig("fake:demo")
+        Settings(ctx).driveConsent = true; s.driveConsent = true
+        try {
+            s.lastTask = null
+            pick(Mode.Drive, thisApp = true)
+            assertEquals(Mode.Drive, Settings(ctx).mode)
+            assertTrue(Settings(ctx).thisApp)
+            ranInDrive("search for Jev")
+            // The box reopens on the pick (once the task's Stop is gone: the box never covers it).
+            waitFor("Stop gone", 10_000) { (!stopShown()).takeIf { it } }
+            Device.onMain { ov.openBox() }
+            val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+            assertTrue(main { box.modes.getValue(Mode.Drive).isChecked && box.thisApp.isChecked })
+            Device.onMain { ov.closeBox() }
+            // A spoken task: Drive too.
+            default()
+            s.lastTask = null
+            ear(Ear("search for Jev"))
+            hold(1_000)
+            // The brain's spoken path words the same refusal as its own (`Session.listen`).
+            ranInDrive("search for Jev", "Ended: error audio: Speech recognized. Task did not start.")
+        } finally {
+            s.driveConsent = false
+        }
+    }
+
+    /** The last task record shows `task` given in Drive and This app, and the brain refusing its scripted model there. */
+    private fun ranInDrive(task: String, ending: String = "Ended: error dry_run_only") {
+        val rec = waitFor("the task over", 30_000) { s.lastTask?.text()?.takeIf { "Ended:" in it } }
+        Log.i("VoiceTest", "verify: a remembered Drive task: ${rec.lines().first()}; ${rec.lines().last()}")
+        assertTrue(rec, rec.startsWith("Freefall 0.2, drive, This app\nRequest: $task\n") && ending in rec)
     }
 
     /** Rule 3: a spoken task asks the same consent question before any frame; a no sends nothing. */

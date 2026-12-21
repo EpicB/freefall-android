@@ -99,6 +99,8 @@ interface Hooks {
     fun task(update: TaskUpdated) {}
     fun error(code: String, message: String) {}
     fun ink(mark: Ink) {}
+    /** A command line ran: `error` null when it went through (Phase 10's last-task record). */
+    fun ran(line: String, error: String?) {}
 
     /**
      * The confirmation pill. `countdownS` is how long the user really has: the brain's countdown,

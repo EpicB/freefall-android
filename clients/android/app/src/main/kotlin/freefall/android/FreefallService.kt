@@ -71,13 +71,26 @@ class FreefallService : AccessibilityService() {
          * A key was removed: the brain stops now, which takes every key out of its environment
          * (android_brain.stop). A task that runs ends with it. Any thread but the main one.
          */
+        /**
+         * Phase 10: the brain's overrides with the longest task the user chose: `max_seconds` and
+         * `max_turns` (8 a minute), none for 2 minutes (the brain's own 120 s). A value in `config` (tests) wins.
+         */
+        internal fun withLimits(config: String, minutes: Int): String {
+            val o = org.json.JSONObject(config)
+            if (minutes > 2) {
+                if (!o.has("max_seconds")) o.put("max_seconds", minutes * 60)
+                if (!o.has("max_turns")) o.put("max_turns", minutes * 8)
+            }
+            return o.toString()
+        }
+
         fun forgetKeys() = synchronized(brainLock) {
             brain = null
             if (Python.isStarted()) Python.getInstance().getModule("android_brain").callAttr("stop")
         }
     }
 
-    private class Brain(val config: List<Any?>, val port: Int, val token: String)
+    internal class Brain(val config: List<Any?>, val port: Int, val token: String)
 
     /** Screenshots requested from the platform by this instance: one per window and try. */
     val screenshots = AtomicInteger()
@@ -191,6 +204,14 @@ class FreefallService : AccessibilityService() {
      */
     @Volatile var brainConfig: String = "{}"
 
+    /**
+     * Phase 10: the last task given, for MainActivity's "Last task". In this process's memory only: never
+     * written to disk or the log, never sent anywhere (rule 14). Clear sets it to null.
+     */
+    @Volatile var lastTask: LastTask? = null
+
+    private val version: String by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lock = Mutex()
     @Volatile private var gone = false // destroyed: the system never connects this instance again
@@ -215,10 +236,15 @@ class FreefallService : AccessibilityService() {
             hooks.task(update)
             when (update.state) {
                 "active", "queued" -> busy.value = true
+                else -> record?.ended("the task ${update.state}")
             }
         }
-        override fun say(text: String) = hooks.say(text)
+        /** Phase 10: the task this text started, for the user's "Last task". */
+        @Volatile var record: LastTask? = null
+        override fun say(text: String) { record?.add("say \"$text\""); hooks.say(text) }
+        override fun ran(line: String, error: String?) { record?.add("${LastTask.masked(line)}: ${error ?: "ok"}"); hooks.ran(line, error) }
         override fun error(code: String, message: String) {
+            record?.ended("error $code: $message")
             hooks.error(code, message)
             // The brain refused the text (no key, an empty task): no task started, so no label follows.
             busy.compareAndSet(null, false)
@@ -227,6 +253,7 @@ class FreefallService : AccessibilityService() {
         override suspend fun confirm(summary: String, countdownS: Double) = hooks.confirm(summary, countdownS)
         override suspend fun consent(all: List<String>, new: List<String>) = hooks.consent(all, new)
         override fun closed(reason: String) {
+            record?.ended("the session ended: $reason")
             ended = true
             busy.value = false
             scope.launch { lock.withLock { if (open?.watch === this@Watch) open = null } }
@@ -247,20 +274,26 @@ class FreefallService : AccessibilityService() {
      * back through [Hooks.error] and leaves the running task as it is.
      */
     suspend fun task(text: String, mode: Mode = Mode.DryRun, thisApp: Boolean = false, driveConsent: Boolean = false, spoken: Boolean = false): Unit = lock.withLock {
+        val record = LastTask("Freefall $version, ${mode.wire}, ${if (thisApp) "This app" else "Whole phone"}", text)
+        lastTask = record
+        try { given(text, mode, thisApp, driveConsent, spoken, record) } catch (e: Exception) { record.ended("not started: ${e.message}"); throw e }
+    }
+
+    private suspend fun given(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, spoken: Boolean, record: LastTask) {
         alive()
         // Rule 7: Stop shows while the task runs, in every mode, and an acting mode needs it.
         val release = overlay?.claimStop()
         if (release == null && (mode == Mode.Background || mode == Mode.Drive)) throw IllegalStateException("the Stop button cannot be shown, so $mode is off")
         var handed = false
         try {
-            handed = begin(text, mode, thisApp, driveConsent, spoken, release ?: {})
+            handed = begin(text, mode, thisApp, driveConsent, spoken, record, release ?: {})
         } finally {
             if (!handed) release?.invoke()
         }
     }
 
     /** [task] with its Stop claim; true once the claim went to the task's frame loop, which releases it when it ends. */
-    private suspend fun begin(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, spoken: Boolean, release: () -> Unit): Boolean {
+    private suspend fun begin(text: String, mode: Mode, thisApp: Boolean, driveConsent: Boolean, spoken: Boolean, record: LastTask, release: () -> Unit): Boolean {
         // Where a new user gives their first task: on this app's own screen. It fills the display and no
         // frame shows it (rule 5), so no picture can come: say what to do at once, in either scope, before
         // the brain starts and consent is asked.
@@ -315,6 +348,7 @@ class FreefallService : AccessibilityService() {
             // null: no reaction yet to this text. A busy brain stays busy: it refuses the text, and it
             // sends a label only when the label changes, so none would follow.
             o.watch.busy.compareAndSet(false, null)
+            o.watch.record = record
             o.session.sendText(text, spoken)
             sent.complete(Unit)
         } finally {
@@ -363,10 +397,10 @@ class FreefallService : AccessibilityService() {
      * The one place the brain is started: once per config, with a new token every start, off the
      * main thread. The brain it returns may have been started by an earlier service instance.
      */
-    private suspend fun startedBrain(): Brain = withContext(Dispatchers.IO) {
+    internal suspend fun startedBrain(): Brain = withContext(Dispatchers.IO) {
         synchronized(brainLock) {
-            val overrides = brainConfig
             val settings = Settings(this@FreefallService)
+            val overrides = withLimits(brainConfig, settings.longestTask)
             val spec = settings.spec()
             // The key's version, never the key: the key is read only to hand it to a brain that starts.
             val cfg = listOf(overrides, spec, Keys.version.get())
@@ -418,4 +452,41 @@ class FreefallService : AccessibilityService() {
     }
 
     private fun now() = System.nanoTime() / 1_000_000
+}
+
+/**
+ * Phase 10: what one task did, for the user to read and copy (MainActivity, "Last task"): the app version,
+ * mode and scope, the request, every command line with its result, every `say`, how it ended and how long
+ * it took. Typed text is masked. Memory only (rule 14): nothing here is written to disk or the log.
+ */
+class LastTask(private val head: String, private val request: String) {
+    private val t0 = android.os.SystemClock.elapsedRealtime()
+    private val lines = mutableListOf<String>()
+    private var end: String? = null
+    private var endAt = 0L
+
+    @Synchronized fun add(line: String) { lines += line }
+
+    /** The first ending counts: a session that closes after a done task does not change how it ended. */
+    @Synchronized fun ended(how: String) {
+        if (end != null) return
+        end = how
+        endAt = android.os.SystemClock.elapsedRealtime()
+    }
+
+    @Synchronized fun text(): String {
+        val secs = ((if (end != null) endAt else android.os.SystemClock.elapsedRealtime()) - t0) / 1000
+        val last = end?.let { "Ended: $it, after $secs s" } ?: "Still running, $secs s so far"
+        return (listOf(head, "Request: $request") + lines + last).joinToString("\n")
+    }
+
+    companion object {
+        /** A `type` line without its text: `type "…" (12 chars)`. */
+        fun masked(line: String): String = when (val l = runCatching { freefall.core.parseLine(line) }.getOrNull()) {
+            is freefall.core.Line.Type -> "type \"…\" (${l.text.length} chars)"
+            is freefall.core.Line.TypeElement -> "type #${l.n} \"…\" (${l.text.length} chars)"
+            // A type line that does not parse may still hold the text.
+            else -> if (line.trimStart().startsWith("type", ignoreCase = true)) "type \"…\"" else line
+        }
+    }
 }

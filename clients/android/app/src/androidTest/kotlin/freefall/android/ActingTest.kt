@@ -153,11 +153,111 @@ class ActingTest {
         val h = Hands(s, fixtureT)
         val r = nodeSaying("row 4")
         val asked = 400
+        fun scrolled() = nodeSaying("scrolled ").title!!.removePrefix("scrolled ").trim().toInt()
         assertEquals("hid-events", act(h, Gesture.Scroll(r.cx(), r.cy(), 0, asked), Mode.Drive))
-        Thread.sleep(1500) // any fling settles
-        val y = nodeSaying("scrolled ").title!!.removePrefix("scrolled ").trim().toInt()
-        Log.i(TAG, "verify: scroll asked $asked px, the list scrolled $y px")
-        assertTrue("scrolled $y for $asked", y in (asked * 0.7).toInt()..(asked * 1.3).toInt())
+        Thread.sleep(300) // the list's last frame is drawn
+        val y = scrolled()
+        Thread.sleep(1000)
+        val later = scrolled()
+        Log.i(TAG, "verify: scroll asked $asked px, the list scrolled $y px, $later px 1 s later")
+        assertTrue("scrolled $y for $asked", y in asked - 8..asked + 8)
+        assertEquals("the list kept rolling", y, later)
+    }
+
+    // ---- phase 10: gestures in parts, wheels ----------------------------------------------
+
+    /** The fixture's wheel screen; the hours and the minutes wheels as they are on arrival (12 and 30). */
+    private fun wheels(): Pair<AxNode, AxNode> {
+        Device.start(FIXTURE, "wheel"); nodeSaying("wheel 12 30")
+        // The wheel itself: its own children (the values above and below the middle) say a and b.
+        fun wheel(a: String, b: String) = node { n -> n.children.any { it.title == a } && n.children.any { it.title == b } }
+        return wheel("11", "13") to wheel("29", "31")
+    }
+    private fun hours() = nodeSaying("wheel ").title!!.split(" ")[1].toInt()
+
+    @Test fun driveScrollMovesTheWheelByExactlyThePitches() {
+        val (w, _) = wheels()
+        val pitch = w.rect[3] / 3.0 // NumberPicker shows three values
+        val h = Hands(s, fixtureT)
+        var want = 12
+        for (k in 1..3) for (sign in listOf(1, -1)) {
+            act(h, Gesture.Scroll(w.cx(), w.cy(), 0, (sign * k * pitch).toInt()), Mode.Drive)
+            want += sign * k
+            waitFor("wheel $want", 3_000) { hours().takeIf { it == want } }
+            Thread.sleep(500) // settled, not passing through
+            val got = hours()
+            assertEquals("scroll by ${sign * k} pitch(es)", want, got)
+            Log.i(TAG, "verify: wheel scroll by ${sign * k} pitch(es) of ${pitch.toInt()} px, hours now $got")
+        }
+        Thread.sleep(1000)
+        assertEquals("the wheel kept rolling", 12, hours())
+        // A tap on the neighbouring value below the middle moves one step.
+        act(h, Gesture.Tap(w.cx(), w.cy() + pitch), Mode.Drive)
+        waitFor("wheel 13", 3_000) { hours().takeIf { it == 13 } }
+        act(h, Gesture.Tap(w.cx(), w.cy() - pitch), Mode.Drive)
+        waitFor("wheel 12", 3_000) { hours().takeIf { it == 12 } }
+    }
+
+    @Test fun driveScrollLongerThanTheWheelStillMovesIt() {
+        val (w, _) = wheels()
+        // DY < 0: the finger goes down at the centre and moves down, well past the wheel's edge (the
+        // screen has room below, so the stroke is not slid back off the wheel).
+        val dy = -w.rect[3] * 2
+        act(Hands(s, fixtureT), Gesture.Scroll(w.cx(), w.cy(), 0, dy), Mode.Drive)
+        val got = waitFor("the wheel moved", 3_000) { hours().takeIf { it != 12 } }
+        Log.i(TAG, "verify: a scroll of $dy px on a ${w.rect[3]} px wheel moved hours 12 -> $got")
+    }
+
+    @Test fun backgroundScrollMovesTheWheelByOne() {
+        val (w, _) = wheels()
+        act(Hands(s, fixtureT), Gesture.Scroll(w.cx(), w.cy(), 0, w.rect[3] / 3), Mode.Background)
+        waitFor("wheel 13", 3_000) { hours().takeIf { it == 13 } }
+        Thread.sleep(1000)
+        Log.i(TAG, "verify: Background scroll on the hours wheel, 12 -> ${hours()}")
+        assertEquals(13, hours())
+    }
+
+    @Test fun aGestureInPartsIsOneUnbrokenTouch() {
+        play()
+        val p = node { it.label == "pad" }
+        val x = p.cx() - 100; val y = p.cy() - 100
+        val r = runBlocking {
+            Finger(s, x, y).use {
+                to(x, y + 200, 300, more = true) // down, then straight down
+                to(x, y + 200, 200, more = true) // still: the pointer stays down
+                to(x + 200, y + 200, 300, more = false) // then right, and up
+            }
+        }
+        assertEquals("hid-events", r)
+        // One touch from the first DOWN to the last UP: two touches would say "stroke 200 0" (or "tap").
+        val said = nodeSaying("pad: stroke").title!!
+        Log.i(TAG, "verify: three parts down, still, right -> '$said'")
+        val (dx, dy) = said.removePrefix("pad: stroke ").split(" ").map { it.trim().toFloat() }
+        assertTrue(said, dx in 190f..210f && dy in 190f..210f)
+    }
+
+    @Test fun aFingerLiftsWhenTheScreenGoesOffBetweenParts() {
+        play()
+        val p = node { it.label == "pad" }
+        val x = p.cx() - 100; val y = p.cy() - 100
+        val f = Finger(s, x, y)
+        val e = runCatching {
+            runBlocking {
+                f.use {
+                    to(x, y + 200, 300, more = true)
+                    shell("input keyevent KEYCODE_SLEEP")
+                    waitFor("screen off", 5_000) { (!s.screenUsable()).takeIf { it } }
+                    to(x + 200, y + 200, 300, more = false)
+                }
+            }
+        }.exceptionOrNull()
+        Log.i(TAG, "verify: screen off between parts -> $e")
+        assertTrue("$e", e is UserInterrupted || e is DeviceError && e.error == SCREEN_OFF)
+        awake()
+        // Nothing is left down: a fresh tap reads as a tap.
+        play()
+        act(Hands(s, fixtureT), Gesture.Tap(p.cx(), p.cy()), Mode.Drive)
+        saw("pad: tap")
     }
 
     @Test fun backgroundPadAndList() {

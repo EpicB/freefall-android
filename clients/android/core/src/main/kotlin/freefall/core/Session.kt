@@ -298,6 +298,7 @@ class Session(
                 return
             }
             queue.removeFirst()
+            hooks.ran(c.line, if (result.ok) null else result.error)
             send("computer.command.results", CommandResults.serializer(), CommandResults(listOf(result)))
         }
     }
@@ -305,13 +306,15 @@ class Session(
     /** Empty the queue, the running command included: nack, then fail each one. */
     private fun drop(scope: NackScope) {
         val dropped = queue.map { it.cmdId }
+        val why = "bad_command: interrupted by the user"
+        queue.forEach { hooks.ran(it.line, why) }
         queue.clear()
         send("computer.input.nack", InputNack.serializer(), InputNack(scope, dropped))
         if (dropped.isEmpty()) return
         val at = now()
         send(
             "computer.command.results", CommandResults.serializer(),
-            CommandResults(dropped.map { CommandResult(it, false, at, error = "bad_command: interrupted by the user") }),
+            CommandResults(dropped.map { CommandResult(it, false, at, error = why) }),
         )
     }
 

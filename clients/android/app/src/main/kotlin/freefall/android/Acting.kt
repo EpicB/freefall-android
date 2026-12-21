@@ -31,7 +31,9 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -114,38 +116,52 @@ class Hands(private val service: FreefallService, private val target: Target?) :
                 )
             }
             // ponytail: one plain stroke, so a drag that needs a hold first (drag and drop, moving an icon) does not
-            // work. Add a hold at the start, as a second stroke continued with willContinue, if the model needs it.
+            // work. Add a hold at the start, as a still first part of a [Finger], if the model needs it.
             is Gesture.Drag -> {
                 if (!along(scope, g.x1, g.y1, g.x2, g.y2)) throw DeviceError("off_target_window: that stroke leaves what the model may touch")
                 listOf(GestureDescription.StrokeDescription(line(g.x1, g.y1, g.x2, g.y2), 0, Tuning.DRAG_MS))
             }
-            is Gesture.Scroll -> listOf(swipe(scope, g))
+            is Gesture.Scroll -> return scroll(scope, g)
             else -> throw DeviceError("bad_command: not a touch")
         }
         return dispatch(strokes)
     }
 
     /**
-     * The scroll swipe: the finger moves the other way, centred on the point, as long as the amount asks
-     * for, shortened to stay inside the scope. The slop the view eats before it scrolls is added.
-     * ponytail: one stroke per command, at most [Tuning.SWIPE_MAX_PX] long; a larger amount scrolls less
-     * than asked. Repeat strokes if models write large amounts and expect them to hold.
+     * The scroll (Phase 10), in two parts: the finger goes down at the point and moves the other way,
+     * the amount plus the touch slop the view eats first, at a steady speed; then it stays still
+     * [Tuning.SWIPE_STILL_MS] and lifts, so nothing flings. A stroke that would leave the scope slides
+     * back along its own line just far enough to fit; it is shorter only when the line has less room.
      */
-    private fun swipe(scope: Region, g: Gesture.Scroll): GestureDescription.StrokeDescription {
+    private suspend fun scroll(scope: Region, g: Gesture.Scroll): String {
         val amount = hypot(g.dx.toDouble(), g.dy.toDouble())
         if (amount == 0.0) throw DeviceError("bad_command: scroll by nothing")
         if (!scope.contains(g.x.toInt(), g.y.toInt())) throw DeviceError("off_target_window: that point is outside what the model may touch")
         val ux = -g.dx / amount
         val uy = -g.dy / amount
         val slop = ViewConfiguration.get(service).scaledTouchSlop
-        var half = minOf(amount * Tuning.SWIPE_PER_PX + slop, Tuning.SWIPE_MAX_PX.toDouble()) / 2
-        while (half * 2 >= slop + Tuning.SWIPE_MIN_PX) {
-            val x1 = g.x - ux * half; val y1 = g.y - uy * half
-            val x2 = g.x + ux * half; val y2 = g.y + uy * half
-            if (along(scope, x1, y1, x2, y2)) return GestureDescription.StrokeDescription(line(x1, y1, x2, y2), 0, Tuning.SWIPE_MS)
-            half -= Tuning.PATH_STEP_PX
+        val want = amount * Tuning.SWIPE_PER_PX + slop
+        // How far the line runs inside the scope from the point, ahead (1) or back (-1), sampled as `along` does.
+        fun room(way: Int): Double {
+            var d = 0.0
+            while (d < want) {
+                val n = minOf(d + Tuning.PATH_STEP_PX, want)
+                if (!scope.contains((g.x + way * ux * n).toInt(), (g.y + way * uy * n).toInt())) break
+                d = n
+            }
+            return d
         }
-        throw DeviceError("off_target_window: no room to scroll there inside what the model may touch")
+        val ahead = room(1)
+        val len = minOf(want, ahead + room(-1))
+        if (len < slop + Tuning.SWIPE_MIN_PX) throw DeviceError("off_target_window: no room to scroll there inside what the model may touch")
+        val back = (len - ahead).coerceAtLeast(0.0)
+        val x1 = g.x - ux * back; val y1 = g.y - uy * back
+        val x2 = x1 + ux * len; val y2 = y1 + uy * len
+        if (!along(scope, x1, y1, x2, y2)) throw DeviceError("off_target_window: no room to scroll there inside what the model may touch")
+        return Finger(service, x1, y1).use {
+            to(x2, y2, Tuning.SWIPE_MS, more = true)
+            to(x2, y2, Tuning.SWIPE_STILL_MS, more = false)
+        }
     }
 
     private fun line(x1: Double, y1: Double, x2: Double, y2: Double) =
@@ -158,7 +174,7 @@ class Hands(private val service: FreefallService, private val target: Target?) :
     }
 
     /**
-     * One gesture. A stroke once dispatched cannot be called back, so cancelling (Stop, the end of the
+     * One gesture in one part (taps, long presses, double taps, drags; a scroll is a [Finger]). A stroke once dispatched cannot be called back, so cancelling (Stop, the end of the
      * session) returns at once and dispatches nothing more; a real touch that cancels it is [UserInterrupted].
      */
     private suspend fun dispatch(strokes: List<GestureDescription.StrokeDescription>): String = suspendCancellableCoroutine { c ->
@@ -324,6 +340,87 @@ class Hands(private val service: FreefallService, private val target: Target?) :
         val end = SystemClock.uptimeMillis() + Tuning.OPEN_WAIT_MS
         while (SystemClock.uptimeMillis() < end && service.readWindows()?.any { it.pkg == pkg } != true) delay(Tuning.FOCUS_POLL_MS)
         return "workspace"
+    }
+}
+
+// ---- a gesture in parts (Phase 10) ---------------------------------------------------------------------
+
+/**
+ * One finger, sent in parts: one dispatchGesture per part, each part continuing the one before
+ * (`continueStroke`) and sent only when that one completed, so the pointer stays down in between and
+ * the app sees one unbroken touch. All parts together stay within [Tuning.GESTURE_MAX_MS].
+ *
+ * A part the system cancels (a real touch, the screen going off) ends the whole gesture as
+ * [UserInterrupted]: the system has lifted the finger itself. Otherwise, once the first part went out,
+ * [lift] always goes out too, also when the caller is cancelled (Stop): no finger is ever left down.
+ * Phase 11 keeps a Finger down across commands: it calls [to] with `more = true` and [lift] later.
+ *
+ * Points are whole pixels (the system rounds them anyway, and a part must start exactly where the last
+ * one ended). A still part goes 1 px aside and back, not nowhere: measured on API 36, a part that does
+ * not move sends no events and ends at once (so the lift came right after the move, and lists flung),
+ * and a part continuing such a part is cancelled.
+ */
+internal class Finger(private val service: AccessibilityService, x: Double, y: Double) {
+    private var x = Math.round(x).toDouble()
+    private var y = Math.round(y).toDouble()
+    private var stroke: GestureDescription.StrokeDescription? = null // the last part out, when the finger stays down after it
+    private var flight: CompletableDeferred<Boolean>? = null // the last part's end: true completed, false cancelled by the system
+    private var used = 0L
+
+    /**
+     * The next part: from where the finger is to (toX, toY) in `ms`, a still part (see [Finger]) when
+     * that is the same point. The first part puts the finger down. `more`: it stays down after this part.
+     */
+    suspend fun to(toX: Double, toY: Double, ms: Long, more: Boolean) {
+        check(used == 0L || stroke != null) { "this finger has lifted" }
+        if (used + ms > Tuning.GESTURE_MAX_MS) throw DeviceError("bad_command: the gesture is too long")
+        if (used > 0) awake(service) // rule 11 between parts too: the caller's `use` lifts, nothing more is touched
+        val x2 = Math.round(toX).toDouble(); val y2 = Math.round(toY).toDouble()
+        val path = line(x2, y2)
+        val prev = stroke
+        val was = x to y
+        val s = prev?.continueStroke(path, 0, ms, more) ?: GestureDescription.StrokeDescription(path, 0, ms, more)
+        used += ms
+        stroke = s.takeIf { more }
+        x = x2; y = y2
+        try {
+            send(s)
+        } catch (e: DeviceError) {
+            stroke = prev; x = was.first; y = was.second // refused: the finger is as it was
+            throw e
+        }
+    }
+
+    /** Lifts a finger that is down: a still last part where it is, after the part still on its way. Never cancelled. */
+    suspend fun lift() = withContext(NonCancellable) {
+        // A new gesture would cancel the part on its way, so wait for it (at most GESTURE_MAX_MS).
+        if (flight?.await() == false) stroke = null // the system cancelled it: the finger is up
+        val s = stroke ?: return@withContext
+        stroke = null
+        try { send(s.continueStroke(line(x, y), 0, Tuning.SWIPE_STILL_MS, false)) } catch (_: Exception) {}
+    }
+
+    /** From where the finger is to (x2, y2); a still path when that is the same pixel. */
+    private fun line(x2: Double, y2: Double) = Path().apply {
+        moveTo(x.toFloat(), y.toFloat())
+        if (x2 != x || y2 != y) lineTo(x2.toFloat(), y2.toFloat()) else { lineTo(x.toFloat() + 1, y.toFloat()); lineTo(x.toFloat(), y.toFloat()) }
+    }
+
+    /** Runs `parts`, then lifts whatever is still down. "hid-events" when they all went through. */
+    suspend fun use(parts: suspend Finger.() -> Unit): String {
+        try { parts() } finally { lift() }
+        return "hid-events"
+    }
+
+    private suspend fun send(s: GestureDescription.StrokeDescription) {
+        val done = CompletableDeferred<Boolean>()
+        flight = done
+        val sent = service.dispatchGesture(GestureDescription.Builder().addStroke(s).build(), object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(d: GestureDescription?) { done.complete(true) }
+            override fun onCancelled(d: GestureDescription?) { done.complete(false) }
+        }, null)
+        if (!sent) { flight = null; throw DeviceError("bad_command: the system refused the gesture") }
+        if (!done.await()) { stroke = null; throw UserInterrupted() }
     }
 }
 

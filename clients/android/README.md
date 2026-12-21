@@ -6,7 +6,9 @@ The brain runs inside the app; an accessibility service reads the screen and act
 
 The APK is `clients/android/app/build/outputs/apk/release/app-release.apk` once built (see Build).
 It holds both ABIs (`arm64-v8a` for phones, `x86_64` for the emulator), is not debuggable, and is
-signed with the debug key of the machine that built it. The plan it follows is `PLAN.md`.
+signed with the debug key of the machine that built it. The plan it follows is `PLAN.md` for
+version 0.1 (phases 1 to 9) and `PLAN-v2.md` for version 0.2 (phase 10 on). Each phase's APK is
+kept in `dist/` and installs over the one before.
 
 This first part is for someone with the APK and a phone. The rest of the file, from "`:core`
 (phase 3)" on, is the record of each phase.
@@ -94,6 +96,18 @@ install unknown apps: allow it, for this install. Then:
   - **Drive** taps, swipes and types anywhere, as the model decides. It needs the Drive switch.
   - **Whole phone** (the default) lets the model see every app on screen; **This app** binds the
     task to the app in front when the task is given, and nothing else reaches the model.
+  - **The pick is remembered.** Go stores the mode and the scope: the box opens on them next time,
+    and a spoken task uses them. A new install starts in Dry-run and Whole phone, and Drive still
+    needs the Drive switch.
+- **Longest task.** In the app, under "The task box": 2, 5 (the default) or 15 minutes. A task
+  ends when it runs that long or after a number of model turns: 40 for 5 minutes, 120 for 15. At
+  2 minutes the brain keeps its own turn limits (10 in Drive, 6 otherwise). Longer tasks make
+  more requests to your model provider, and each one is billed.
+- **Last task.** The app's screen shows what the last task did, under "Last task": the version,
+  mode and scope, your request, each step with its result, what the model said, how it ended and
+  how long it took. Typed text shows as its length only. **Copy** puts it on the clipboard so you
+  can paste it when something went wrong; **Clear** removes it. It is kept in memory only: it is
+  gone when Freefall's service stops, and it is never saved or sent anywhere.
 - **Consent.** Before the first picture goes to a company, a question names it. **Allow** (a tap
   in its first half second is not counted), **Cancel**, Back, Stop, or no answer within 60 s is
   no. The answer is remembered; a company not named before is asked about again.
@@ -102,11 +116,12 @@ install unknown apps: allow it, for this install. Then:
 - **The confirmation pill.** Before a step the brain counts as risky, a pill shows what it would do,
   a countdown, **Allow** and **Cancel**. No answer in time is Cancel; the model cannot press it.
 - **Voice.** Hold the bubble (about 0.4 s, or your own touch-and-hold delay when longer), say the
-  task, let go. The words show in the bubble and start a task with the box's default mode and
-  scope. While a task runs, what you say goes to that task: "stop" stops it. A hold does nothing
+  task, let go. The words show in the bubble and start a task with the mode and scope last picked
+  in the box. While a task runs, what you say goes to that task: "stop" stops it. A hold does nothing
   while the box, the consent question or the pill is up.
 - **The bubble** shows the state (Idle, Listening, Thinking, Working, Paused, Done, Error), the step and the
-  model's latest words; an error is shown whole. Drag it anywhere.
+  model's latest words; an error is shown whole. With no task running it names the mode a spoken
+  task will use ("Spoken tasks: Dry-run"). Drag it anywhere.
 
 ## The user's test with a real model
 
@@ -149,18 +164,18 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 ## The checks
 
 Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
-final state of phase 9 (21 Dec 2026). The device suite runs against the release build, as `PLAN.md`
-asks; it installs both fixture apps first.
+final state of phase 10 (21 Dec 2026), one after another after the last source change. The device
+suite runs against the release build, as `PLAN.md` asks; it installs both fixture apps first.
 
 | Check | Command | Result |
 |---|---|---|
-| Clean release build | `./gradlew clean :app:assembleRelease` | BUILD SUCCESSFUL in 14s |
-| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5230 passed, 49 skipped in 426.86s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
-| `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 15s; 42 tests, 0 failures |
-| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 121 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 5m 39s; result XML 119 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
-| Device suite, debug | `./gradlew :app:connectedAndroidTest` | "Finished 121 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 5m 40s; 119 tests, 0 failures, 0 errors, the same 2 skipped |
-| The APK | `apksigner verify --print-certs`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2); only `INTERNET` and `RECORD_AUDIO`; not debuggable; details under "Hand-over (phase 9)" in Device facts |
-| Install and start | `adb install -r app/build/outputs/apk/release/app-release.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success"; the app opened on its first-start explanation (Agree / Not now); then uninstalled |
+| `:core` tests | `./gradlew :core:test --rerun-tasks` | BUILD SUCCESSFUL in 14s; 42 tests, 0 failures |
+| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 131 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 6m 9s; result XML 129 tests, 0 failures, 0 errors, 2 skipped (`realTouchCancelsAGestureAndNacks`, `keylessHttpsReachesTheDefaultProvider`) |
+| Brain checks | `TMPDIR=<a scratch folder> ./brain-checks.sh` | "brain checks passed", no second tries: pytest 5235 passed, 49 skipped in 424.71s; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-phase10.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies; versionCode 10, versionName 0.2; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56754361 bytes |
+| Install over v1 | `adb uninstall freefall.android`, `adb install dist/freefall-phase8.apk`, `adb install -r dist/freefall-phase10.apk`, `adb shell am start -n freefall.android/.MainActivity` | "Success" both times; the app then reported versionCode 10 and opened on `MainActivity`; then uninstalled |
+
+The review of phase 9, below, had 119 device tests and pytest 5230 passed; it is kept for the record.
 
 **The review of phase 9** ran the checks again, on the same commit and the same APK file (the
 device suite did not rebuild it: same SHA-256 before and after). `:core:test --rerun-tasks`: 42
@@ -175,26 +190,28 @@ and the table names every one. A second break of the on-disk test, in the app th
 with `Screen.encode` writing each frame to `files/last-frame.jpg`, the test failed on that file;
 put back, it passed.
 
-**Rules → named tests.** Each of the eleven rules under "Rules that must hold" in `PLAN.md` has
-tests named after it (`ruleN_…`), and each of them ran and passed in the runs above (device tests:
-the release run and the debug run; `:core` tests: the `:core:test` run).
+**Rules → named tests.** Each of the eleven rules under "Rules that must hold" in `PLAN.md`, and
+each rule `PLAN-v2.md` adds or extends so far (rule 1's addition and rule 14, phase 10), has tests
+named after it (`ruleN_…`), and each of them ran and passed in the runs above (device tests: the
+release run; `:core` tests: the `:core:test` run).
 
 | Rule | Tests |
 |---|---|
-| 1 Dry-run is the default | `SessionTest.rule1_dryRunIsTheDefaultAndPostsNothing`, `OverlayTest.rule1_theBoxDefaultsToDryRunAndWholePhone`, `AppShellTest.rule1_theBoxStartsWithTheStoredDefaults`, `VoiceTest.rule1_aSpokenTaskUsesTheStoredDefaultDryRun` |
+| 1 Dry-run is the default | `SessionTest.rule1_dryRunIsTheDefaultAndPostsNothing`, `OverlayTest.rule1_theBoxDefaultsToDryRunAndWholePhone`, `AppShellTest.rule1_theBoxStartsWithTheStoredDefaults`, `VoiceTest.rule1_aSpokenTaskUsesTheStoredDefaultDryRun`; addition (`PLAN-v2.md`): `VoiceTest.rule1_dryRunUntilTheUserPicksAndThePickIsRemembered` |
 | 2 Guide never acts | `SessionTest.rule2_guideNeverActsButShows` |
 | 3 Nothing captured or sent before consent | `SessionTest.rule3_aThrowingConsentQuestionIsNo`, `…_consentNamesEveryServiceTheBrainReports`, `…_noFrameWhileAskedAndANewNameIsMarkedNew`, `…_nothingIsCapturedBeforeConsent`, `…_recipientNamesFollowTheReference`; `AppShellTest.rule3_anAllowAsTheQuestionAppearsIsNotCounted`, `…_aTaskAsksOnceAndRemembers`, `…_cancelBackNoAnswerAndStopAreNo`, `…_theQuestionNamesEveryCompanyAndNothingGoesBeforeAYes`, `…_theQuestionNamesOnlyTheChosenProvider`; `SeeingTest.rule3_noScreenshotUnlessAsked`; `VoiceTest.rule3_aSpokenTaskAsksBeforeAnyFrame`, `…rule6_rule3_speechAnswersNoQuestion` |
 | 4 Password fields never shown | `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks`, `…_aMovingPasswordFieldNeverShows`, `…_anUnreadableTreeGivesNoFrame`, `…_aPictureGoesWhereItsWindowIsOrNowhere`, `…_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`, `…_aSlowLookDoesNotShowAFieldThatLeftAndCameBack`, `…_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen`, `…_aWindowThatSlidesUpForTheKeyboardKeepsItsMask`, `…_passwordFieldsAreMaskedAndNotListed`, `…_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen`, `…_thePasswordFieldOfAMovingWindowNeverShows`; `OverlayTest.rule4_noMarkOverAPasswordField` |
 | 5 The app's own controls are off limits | `SeeingTest.rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames`, `…_ownWindowsAndRectsAreBlackAndNeverTheTarget`, `…_scopeCutsOwnWindowsAndExtraRects`; `OverlayTest.rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack`, `…_ownWindowsAreBlackInFramesAndInNoTable`; `ActingTest.rule5_tapOnOwnWindowIsRefused`, `…_textIsNotTypedIntoOwnEditor`; `VoiceTest.rule5_listeningOpensNoWindowAndTheBubbleStaysOwn`; `AppShellTest.rule5_theAppsScreenIsNeverSeenOrTouched` |
 | 6 Every confirmation gets an answer the user could see | `SessionTest.rule6_aQuestionThatCannotBeShownIsNo`, `…_noAnswerInTimeIsNo`, `…_noGestureRunsWhileAConfirmationIsUp`, `…_stopAnswersAnOpenQuestionWithNo`; `OverlayTest.rule6_aPillThatCannotShowIsNo`; `VoiceTest.rule6_rule3_speechAnswersNoQuestion` |
-| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`; `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
+| 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10); `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser` |
 | 8 Only the brain it started, on loopback | `SessionTest.rule8_aBrainWithoutTheProofGetsNothing`, `…_theSocketIsLoopbackOnly`; `RealBrainTest.rule8_aWrongTokenIsClosedByTheBrain` |
 | 9 API keys | `AppShellTest.rule9_aKeyGivenToTheBrainLandsNowhereElse`, `…_aKeyIsStoredEncryptedAndReadBack`, `…_nothingIsBackedUp`, `…_theAppsScreenSavesAndRemovesAKey` |
 | 10 This app scope | `ActingTest.rule10_keysAndTextGoOnlyToTheTargetsEditor`, `…_tapOnCoverIsRefusedInThisAppScope`; `SeeingTest.rule10_onlyTheTargetsPixelsAndElements` |
 | 11 Nothing while locked or screen off | `ActingTest.rule11_lockedGivesNoFrameAndNoAction`, `…_screenOffGivesNoFrameAndNoAction`; `VoiceTest.rule11_noListeningWhileLocked`, `…_noListeningWithTheScreenOff` |
+| 14 What Freefall remembers stays in memory and can be cleared (`PLAN-v2.md`; phase 10: the last-task record) | `AppShellTest.rule14_theLastTaskIsInMemoryOnlyAndCanBeCleared` |
 
-`SessionTest` and `RealBrainTest` are `:core` tests; the rest are device tests and passed in both
-device runs. The first column shortens `PLAN.md`'s wording.
+`SessionTest` and `RealBrainTest` are `:core` tests; the rest are device tests and passed in the
+phase 10 release run. The first column shortens `PLAN.md`'s wording.
 
 ## Known limits
 
@@ -226,6 +243,10 @@ device runs. The first column shortens `PLAN.md`'s wording.
 - **A command whose `mode` this client does not know is dropped whole**: the message does not
   decode (`Protocol.kt`; `Session.readLoop` skips it), nothing acts and no result goes back. The
   protocol has the client's four modes today; it would take a later brain with a fifth.
+- **A long Drive scroll asked near an edge may not move a small control** (phase 10): when there
+  is not room for the whole stroke on the far side, the stroke slides back, and the finger then
+  goes down away from the model's point, perhaps off the control. Measured: on a wheel 473 px
+  tall near the top of the screen, a scroll of twice its height upward left it unchanged ("Known limits (phase 10)").
 - The per-phase limits are listed in each phase's "Known limits": stored consent cannot be seen or
   withdrawn yet, a key or model is not checked until a task runs (phase 7); the pill's two places
   and the turned display (phase 6); a window that cannot be read stops every frame, and a task
@@ -1221,6 +1242,97 @@ put back.
 | the look-time limit always the long one | rule4_aSlowLookDoesNotShowAFieldThatLeftAndCameBack (7,681 password pixels in a frame), rule4_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen |
 | no own-screen check in `begin` | aTaskFromTheAppsOwnScreenSaysWhereToGo (no refusal within 5 s) |
 
+## Exact scrolling, pickers, longer tasks (phase 10)
+
+Version 0.2 begins here; the plan is `PLAN-v2.md`. Files: `app/build.gradle.kts` (version 0.2,
+code 10), `core/.../Protocol.kt` (`freefall-android/0.2`), `app/.../Acting.kt` (the scroll and the
+gesture in parts, `Finger`), `Tuning.kt`, `Settings.kt` (`longestTask`), `FreefallService.kt`
+(the limits, the last-task record), `Overlay.kt` (the remembered mode, the bubble's hint),
+`MainActivity.kt` ("Longest task", "Last task"), `core/.../Device.kt` and `Session.kt` (the
+`ran` hook), `app/src/main/python/android_brain.py`, `fixture/.../FixtureActivity.kt` (the
+`wheel` screen), in the brain `src/freefall/brain/prompt.py`, `loop.py` and `commands.py`, and the
+tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platform.py`.
+
+### How it works
+
+- **A gesture in parts** (`Acting.kt`, `Finger`). A finger goes down where it is made; each
+  `to(x, y, ms)` sends one part with `dispatchGesture` and waits for it to finish. The first part
+  is a new stroke that will continue, each next one is `continueStroke` from where the last one
+  ended. Points are whole pixels. All parts and the lift stay within `GESTURE_MAX_MS` (1 s);
+  rule 11 is checked again before every part after the first. A part the system cancels (a real
+  touch, the screen going off) ends the gesture as `UserInterrupted`. `use { … }` always lifts the
+  finger at the end, also when the work was cancelled: the lift is a short still part that
+  does not continue. Phase 11 can call `to` from several commands and `lift` later.
+- **A part that stays still** moves 1 px aside and back. Measured on the emulator: a part whose
+  path has one point (or ends where it began) sends no touch events and finishes at once, so the
+  lift came right after the move and lists were flung; and a part that continues after such a
+  part was cancelled by the system at once.
+- **Drive scroll.** The finger goes down at the model's point and moves `amount × SWIPE_PER_PX`
+  plus the touch slop against the scroll in `SWIPE_MS` (700 ms), stays still for
+  `SWIPE_STILL_MS` (150 ms) and lifts. Nothing is flung: a list moves by the amount and a wheel
+  stops on a value. When the stroke would leave the visible scope ahead, its start slides back
+  along its line; it is shortened only when the room there is shorter than the stroke. Taps, long
+  presses, double taps and drags are one stroke, as before.
+- **Background scroll** is unchanged: one scroll action, which moves a picker by one value.
+- **The prompt** (`_ANDROID_PROMPT`) says the content moves by DY (DX) and nothing keeps rolling,
+  and has a paragraph on wheels and pickers (one pitch is one value, at most three per scroll,
+  tap the neighbour, type when a field is offered, read the value and AM/PM before saving).
+- **Scroll amounts on the 0–1000 grid.** In Android sessions DX converts like X and DY like Y,
+  and the grid note and the `Screenshot:` line say so (`GRID_AMOUNTS_NOTE`, `build_context(…,
+  grid_amounts=True)`, `LineParser.grid_amounts`, `grid_to_frame(…, amounts=True)`). Desktop
+  sessions and the parity fixtures are as before.
+- **Longest task** (`Settings.longestTask`: 2, 5 or 15; 5 by default). `startedBrain` adds
+  `max_seconds = minutes × 60` and `max_turns = minutes × 8` for 5 and 15 and nothing for 2
+  (`FreefallService.withLimits`); a value already in a test's `brainConfig` wins. A change gives
+  new overrides, and so a new brain.
+- **The remembered mode.** `Overlay.go()` stores the mode (and, but for Background, the scope)
+  before it gives the task. With no task running, the bubble's step line says "Spoken tasks:
+  <mode>"; the line is drawn only, `Overlay.step` stays empty.
+- **Last task** (`FreefallService.LastTask`, `lastTask`). Made when a task is given: "Freefall
+  0.2, <mode>, This app|Whole phone", "Request: …", then one line per command with `ok` or the
+  error (lines dropped by Stop show "interrupted by the user"), each `say`, and "Ended: <how>,
+  after N s". `type` lines show `type "…" (N chars)`. The record lives in the service object; it is
+  not saved, not logged and not sent. `MainActivity` shows it under "Last task" with Copy and
+  Clear; it is read again when the screen comes back.
+- **Stop keeps its whole height** (a v1 fault found in this phase, rule 7). The bubble's window
+  was sized from a measure at the screen's width, but its text wraps at the bubble's narrower
+  width, where it is taller; Stop got what was left: 103 px of its 126 always, and 0 under a long
+  error while a task still held Stop. `Overlay.size` now measures a second time at the final
+  width. `OverlayTest.rule7_stopKeepsItsSizeUnderALongError` checks it (and failed, 0 px, with the
+  second measure taken out).
+- **The fixture's `wheel` screen:** two stock `NumberPicker`s (hours 0–23 at 12, minutes 0–59 at
+  30) and the read-out "wheel H M".
+
+### Where phase 10 differs from PLAN-v2.md
+
+- A part that stays still is not a path with one point: it moves 1 px aside and back (measured,
+  above). The plan's reason ("a pointer that has not moved for 40 ms is stopped") still holds for
+  the result: the lift has no speed.
+- `SWIPE_MAX_PX` is gone: a stroke is shortened only for room, as the plan's step 3 says.
+- `GRID_NOTE` itself is unchanged; Android sessions use `GRID_AMOUNTS_NOTE`, which is `GRID_NOTE`
+  with the scroll amounts added, so desktop prompts stay byte for byte the same.
+- Only Drive scroll uses parts. Tap, long press, double tap and drag are one stroke as in v1;
+  phase 11 moves what it needs onto `Finger`.
+- The bubble names the mode in the Done and Error states too, not only Idle (no task runs there
+  either), and keeps the line while the user holds it to speak: that is when the mode matters,
+  and the bubble does not change size under the finger.
+- `EmbeddedBrainTest` expects `freefall-android/0.2`; `Overlay.closeBox` is `internal` for a test.
+- "A spoken task runs in Drive" is shown by the task record's head ("Freefall 0.2, drive, This
+  app") and by the brain's answer: it refuses a scripted model in Drive (`Session.scripted_ok`,
+  a safety check left as it is), where a Dry-run task would have run. A scripted task cannot be
+  run in Drive end to end.
+
+### Known limits (phase 10)
+
+- **A long scroll near an edge.** On the fixture's hours wheel (473 px tall, near the top of the
+  screen), scrolls with a positive DY of 2, 2.5, 3 and 3.5 times its height (the finger moving
+  up) asked at its centre left it unchanged: above the wheel there was not room for the stroke,
+  so its start slid back more than 500 px down, off the wheel. The other way, a scroll of twice
+  its height (−946 px) moved it six values. The model sees the result in its next screenshot;
+  scrolls of up to three values, as the prompt asks, moved it exactly in both directions.
+- Nothing was tried on a real phone, nor on MagicOS's own wheels.
+- The last-task record is lost when the service stops (the plan's "memory only").
+
 ## Test emulator
 
 `./emulator.sh` starts the `freefall_test` AVD headless on port 5584, detached, and returns once
@@ -1764,6 +1876,35 @@ app you want help with, then tap the Freefall bubble." and the bubble showed "Id
 edge. So an app installed by `adb` is not held back as a restricted setting on this emulator.
 Android's question here did not have the "financial info" warning the user saw on their phone.
 
+### Exact scrolling (phase 10, emulator-5584, Android 16)
+
+Every number below is from the device tests (`verify:` lines, tag `ActingTest` or `OverlayTest`)
+or from a probe test run during the phase and deleted afterwards.
+
+- **A part that does not move sends nothing.** A part whose path is one point, or a 0.01 px line
+  (the framework rounds points to whole pixels), sent no touch events and was reported done at
+  once. With such a part between the move and the lift, the lift came right after the move and
+  the list was flung: 400 px asked scrolled 439 and 443 px, 800 px scrolled 807 and 932 px. A
+  part that continued after such a part was cancelled by the system at once. A still part made
+  as 1 px aside and back works: a 300 ms one took about 240 ms, and scrolls of 100, 200, 400 and
+  800 px then moved the list exactly 100, 200, 400 and 800 px.
+- **One unbroken touch:** three parts (down 200 px, still 200 ms, right 200 px) read on the
+  fixture's pad as `pad: stroke 200 200`, one stroke.
+- **The screen going off between two parts** ends the gesture with `bad_command: the screen is
+  off or the phone is locked`; the finger is lifted, and the next tap reads `pad: tap`.
+- **The list:** a Drive scroll of 400 px moved it 400 px, and it was still at 400 px one second
+  later (the check allows N ± 8).
+- **The wheel:** the fixture's hours `NumberPicker` is 473 px tall and shows three values, 157 px
+  apart. Drive scrolls of 1, 2 and 3 pitches moved it exactly 1, 2 and 3 values, both ways (12 →
+  13 → 12 → 14 → 12 → 15 → 12; each read again 0.5 s later), and it was still at 12 one second
+  after the last. A tap 157 px below or above
+  its centre moved it one value. A positive DY moves it to the value shown below the middle.
+- **A scroll longer than the wheel:** −946 px (twice its height) asked at its centre moved it 12 →
+  6. The other way it did not move: see "Known limits (phase 10)".
+- **Background:** the scroll action on the wheel moved it by one (12 → 13).
+- **Stop's height** in the bubble: 126 px. Before the phase 10 fix it was laid out at 103 px, and
+  at 0 px under an 8-line error while Stop was held; now 126 px in both cases.
+
 ### Commands
 
 ```bash
@@ -1774,8 +1915,8 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 119 tests and takes about 5.5 min: `ActingTest` 28, `AppShellTest` 23,
-`EmbeddedBrainTest` 4, `OverlayTest` 22, `SeeingTest` 26, `VoiceTest` 16. (Gradle's own last line says 121: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
+The suite is 129 tests (phase 10): `ActingTest` 33, `AppShellTest` 25,
+`EmbeddedBrainTest` 4, `OverlayTest` 23, `SeeingTest` 26, `VoiceTest` 18. (Gradle's own last line says 131: it counts the two skipped tests twice.) `:core:test` is 42 tests. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
 in one run of five, the one the review of phase 6 found in one run of three. In phase 7,
 `SeeingTest.rule4_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen` failed in three of

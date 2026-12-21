@@ -52,7 +52,7 @@ move X Y
 click X Y [left|right|middle] [xN]
 double X Y
 drag X1 Y1 X2 Y2
-scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)
+scroll X Y DX DY          (the finger goes down at X Y and the content moves by DY, and sideways by DX, in the same units as X Y; DY > 0 scrolls down; nothing keeps rolling afterwards)
 type "text"               (types into the focused field; \\n for newline)
 press KEY[+KEY]           (e.g. press {modifier}+l, press return, press {modifier}+shift+t)
 hold KEY | release KEY    (modifiers only, release what you hold)
@@ -117,7 +117,7 @@ click X Y                 (tap)
 click X Y right           (long press)
 double X Y                (double tap)
 drag X1 Y1 X2 Y2          (swipe or drag from the first point to the second)
-scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)
+scroll X Y DX DY          (the finger goes down at X Y and the content moves by DY, and sideways by DX, in the same units as X Y; DY > 0 scrolls down; nothing keeps rolling afterwards)
 type "text"               (types into the focused field; tap the field first; \\n for newline)
 press back | press home | press return | press delete   (the only keys: Back, Home, Enter, delete the previous character)
 open "Name"               (start an app or switch to it: open "Settings", open "Chrome")
@@ -135,6 +135,7 @@ How to work:
 - End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
 - To open or switch to an app, write open "Name". press back goes back one screen, press home leaves the app.
 - To see more of a list or page, scroll or drag; the on-screen keyboard may cover the lower part of the screen.
+- Wheels and pickers (time, date, number): a scroll with DY equal to the distance between two neighbouring values moves the wheel one value towards the one below the middle; the same distance negative moves it one value towards the one above. Move at most 3 values per scroll, then look again. Tapping the neighbouring value also moves one step on most wheels. When the picker offers a keyboard or a number field, type the value instead. Before saving, read the chosen value, and AM/PM, in the screenshot.
 - Tap the center of targets. Never guess coordinates outside the screenshot. Black areas of the screenshot are outside what you can see or touch: never tap there.
 - Never send, delete, buy, post or submit anything the user did not clearly ask for.
 - Never draw a signature or initials, in a signature box or anywhere else: that signs for the user. Do it only after the user explicitly confirms they want you to sign for them; until then, ask with say "..." and stop.
@@ -185,6 +186,8 @@ BACKGROUND_HINT = (
 )
 
 GRID_NOTE = "coordinates are on a 0-1000 grid over the attached screenshot: 0 0 is top-left, 1000 1000 bottom-right"
+# Android sessions only: there the brain converts scroll DX DY on the grid too (loop.py, LineParser.grid_amounts).
+GRID_AMOUNTS_NOTE = GRID_NOTE + "; scroll DX DY are on the grid too, DX like X and DY like Y"
 
 POINT_PROMPT = """
 Pointer lane (available in this session):
@@ -333,7 +336,8 @@ def system_prompt(
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":
-        prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", GRID_NOTE)
+        note = GRID_AMOUNTS_NOTE if platform == "android" else GRID_NOTE
+        prompt = prompt.replace("coordinates are pixels in the attached screenshot, origin top-left", note)
         if guide:
             prompt = prompt.replace("radius R around X Y", "radius R (on the grid) around X Y")
     seen = DRAW_VISIBLE_NOTE if draw and draw_visible else ""
@@ -364,7 +368,9 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
+    grid_amounts: bool = False,
 ) -> str:
+    """grid_amounts: scroll DX DY are on the grid too (Android sessions; see LineParser)."""
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
@@ -390,7 +396,7 @@ def build_context(
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:
-        screen += "; write every X Y on the 0-1000 grid"
+        screen += "; write every X Y" + (", and scroll DX DY," if grid_amounts else "") + " on the 0-1000 grid"
     lines.append(screen)
     if cursor_px is not None:
         cx, cy = cursor_px

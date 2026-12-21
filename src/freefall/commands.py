@@ -601,13 +601,15 @@ def format_command(cmd: Command) -> str:
     return cmd.raw
 
 
-def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
+def grid_to_frame(cmd: Command, width: int, height: int, *, amounts: bool = False) -> Parsed:
     """Convert a command written on the 0-1000 grid to frame pixels.
 
     Points, inspect and highlight sizes are scaled; a circle's radius is
     scaled by the mean of the frame's width and height (the grid stretches
     the two axes differently). Scroll amounts (DX DY) stay as they are, since
-    the grammar defines them as an amount to scroll, not a place.
+    the grammar defines them as an amount to scroll, not a place; with
+    `amounts` (Android sessions, where the prompt says so) DX is scaled like
+    X and DY like Y, sign kept.
     """
     if cmd.verb in draw.ALL_DRAW_VERBS:
         return draw.to_frame(cmd, width, height)
@@ -621,6 +623,8 @@ def grid_to_frame(cmd: Command, width: int, height: int) -> Parsed:
         a["w"], a["h"] = grid_len_to_px(a["w"], width), grid_len_to_px(a["h"], height)
     if cmd.verb == "circle":
         a["r"] = grid_len_to_px(a["r"], round((width + height) / 2))
+    if amounts and cmd.verb == "scroll":
+        a["dx"], a["dy"] = round(a["dx"] / GRID * width), round(a["dy"] / GRID * height)
     out = Command(cmd.verb, a, cmd.raw, cmd.index, source=cmd.raw)
     out.raw = format_command(out)
     return out
@@ -642,6 +646,7 @@ class LineParser:
     prose: list[str] = field(default_factory=list)
     space: str = PIXELS
     elements: Any = None  # the element table shown to the model this turn
+    grid_amounts: bool = False  # norm1000 only: scroll DX DY are on the grid too (Android sessions)
 
     def __post_init__(self) -> None:
         if self.space not in COORDINATE_SPACES:
@@ -676,7 +681,7 @@ class LineParser:
             # Validate on the grid (0..1000 inclusive), then convert.
             p = parse_line(line, width=GRID + 1, height=GRID + 1, index=self.count, elements=self.elements)
             if isinstance(p, Command):
-                p = grid_to_frame(p, self.width, self.height)
+                p = grid_to_frame(p, self.width, self.height, amounts=self.grid_amounts)
         else:
             p = parse_line(line, width=self.width, height=self.height, index=self.count, elements=self.elements)
         if p is None:

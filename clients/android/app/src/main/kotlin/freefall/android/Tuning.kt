@@ -67,7 +67,7 @@ object Tuning {
     const val TEXT_LIMIT = 200
 
     // ---- acting (Phase 5) ----
-    /** Every gesture is at most this long (Stop waits for one at most this long). */
+    /** Every gesture is at most this long, all its parts together (Stop waits for one at most this long, plus the lift). */
     const val GESTURE_MAX_MS = 1000L
     const val TAP_MS = 60L
     /** Added to the platform's long-press timeout so the app surely sees a long press. */
@@ -75,11 +75,15 @@ object Tuning {
     /** Between the two taps of a double tap, well under the platform's 300 ms double-tap timeout. */
     const val DOUBLE_TAP_GAP_MS = 100L
     const val DRAG_MS = 600L
-    /** A scroll swipe: slow enough that no fling follows, so the content moves about as far as the finger. */
-    const val SWIPE_MS = 800L
-    /** Finger travel per pixel of scroll asked for (measured on the fixture: README, "Device facts"). */
+    /** A scroll's move, at a steady speed (Phase 10: the first part of two). */
+    const val SWIPE_MS = 700L
+    /**
+     * Then the finger stays still this long before it lifts, so the view sees no speed and nothing flings
+     * (a pointer still for more than 40 ms has no velocity). Also the still lift after a cancelled gesture.
+     */
+    const val SWIPE_STILL_MS = 150L
+    /** Finger travel per pixel of scroll asked for, beyond the touch slop (measured on the fixture: README, "Device facts"). */
     const val SWIPE_PER_PX = 1.0
-    const val SWIPE_MAX_PX = 1500
     /** Least travel beyond the touch slop for a swipe to scroll at all. */
     const val SWIPE_MIN_PX = 20
     /** A stroke is checked against the scope every this many pixels. */

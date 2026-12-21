@@ -2,6 +2,8 @@ package freefall.android
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -63,6 +65,7 @@ class MainActivity : Activity() {
     internal var recognition: TextView? = null; private set
     internal var speakSwitch: Switch? = null; private set
     internal var voiceNote: TextView? = null; private set
+    internal var lastTask: TextView? = null; private set
     internal val providers = mutableMapOf<String, RadioButton>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -201,6 +204,14 @@ class MainActivity : Activity() {
             }
             scopeGroup.setOnCheckedChangeListener { _, id -> settings.thisApp = id == thisApp.id }
             addView(modeGroup); addView(scopeGroup)
+            addView(text("Longest task", 16f, bold = true))
+            addView(text("Longer tasks make more requests to your model provider, and each one is billed.", 14f))
+            val lengths = Settings.TASK_MINUTES.associateWith { radio("$it minutes") }
+            addView(RadioGroup(this@MainActivity).apply {
+                contentDescription = "Longest task"; lengths.values.forEach(::addView)
+                lengths.getValue(settings.longestTask).isChecked = true
+                setOnCheckedChangeListener { _, id -> settings.longestTask = lengths.entries.first { it.value.id == id }.key }
+            })
 
             addView(heading("Drive"))
             addView(text("In Drive, Freefall taps, swipes and types anywhere on the phone for you, as the model decides. Without this switch on, Drive is refused.", 14f))
@@ -225,6 +236,16 @@ class MainActivity : Activity() {
             addView(speakSwitch)
             voiceNote = text("", 14f).also(::addView)
             showMic()
+
+            // Rule 14: the record lives in the service's memory only; it is shown here and copied only when asked.
+            addView(heading("Last task"))
+            lastTask = text("", 14f).also(::addView)
+            addView(button("Copy") {
+                val t = FreefallService.connected.value?.lastTask?.text() ?: return@button
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Last task", t))
+            })
+            addView(button("Clear") { FreefallService.connected.value?.lastTask = null; showLastTask() })
+            showLastTask()
         }
         scope.launch {
             FreefallService.connected.collect { s ->
@@ -255,6 +276,11 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         showMic() // allowed or taken away in the system's settings meanwhile
+        showLastTask()
+    }
+
+    private fun showLastTask() {
+        lastTask?.text = FreefallService.connected.value?.lastTask?.text() ?: "No task since Freefall's service started."
     }
 
     /**

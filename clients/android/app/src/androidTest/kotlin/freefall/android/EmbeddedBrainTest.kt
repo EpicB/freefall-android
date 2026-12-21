@@ -145,7 +145,7 @@ class EmbeddedBrainTest {
     }
 
     private fun sessionCreate(nonce: String, proof: String) = JSONObject()
-        .put("client", "freefall-android/0.1")
+        .put("client", "freefall-android/0.2")
         .put("platform", "android")
         .put("displays", JSONArray().put(JSONObject().put("id", 0).put("width_pt", 1080).put("height_pt", 2400).put("scale", 1).put("origin", JSONArray().put(0).put(0))))
         .put("modes", JSONArray().put("dry-run"))

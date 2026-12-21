@@ -437,6 +437,27 @@ class OverlayTest {
         ov.label("Listening", null)
     }
 
+    /**
+     * Rule 7: Stop keeps its whole height however much the bubble says. Found in phase 10: the window was sized
+     * from a measure at another width than it is laid out at, and Stop got what was left (103 px of 126, and 0
+     * under a long error).
+     */
+    @Test fun rule7_stopKeepsItsSizeUnderALongError() {
+        val release = runBlocking { ov.claimStop() }!!
+        try {
+            ov.error("refused", "The Demo model is scripted and runs in dry-run only. Switch to Dry-run, or pick a real model for Background or Drive.")
+            val full = main { ov.bubble.stop.let { b -> b.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED); b.measuredHeight } }
+            val r = waitFor("Stop laid out under the error", 5_000) {
+                main { ov.bubble.caption.takeIf { it.lineCount > 3 && !ov.bubble.root.isLayoutRequested } }?.let { onScreen(ov.bubble.stop) }
+            }
+            Log.i(TAG, "verify: Stop $r under an error of ${main { ov.bubble.caption.lineCount }} lines, its own height $full")
+            assertEquals("Stop squeezed: $r", full, r.height())
+        } finally {
+            release()
+            ov.label("Listening", null)
+        }
+    }
+
     /** Rule 7: no acting mode without Stop on screen; Dry-run still runs. */
     @Test fun rule7_actingModesAreRefusedWhenStopCannotShow() {
         default()

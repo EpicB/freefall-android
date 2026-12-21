@@ -154,7 +154,11 @@ class Overlay(
     }
 
     private fun size(v: View, lp: WindowManager.LayoutParams, room: Rect = display()) {
-        v.measure(View.MeasureSpec.makeMeasureSpec(room.width(), View.MeasureSpec.AT_MOST), View.MeasureSpec.makeMeasureSpec(room.height(), View.MeasureSpec.AT_MOST))
+        // Measured again at the width the window will have: wrapped text is taller there than in the first pass
+        // (measured, phase 10), and the bubble's Stop got only what was left of a window sized from that pass.
+        val tall = View.MeasureSpec.makeMeasureSpec(room.height(), View.MeasureSpec.AT_MOST)
+        v.measure(View.MeasureSpec.makeMeasureSpec(room.width(), View.MeasureSpec.AT_MOST), tall)
+        v.measure(View.MeasureSpec.makeMeasureSpec(v.measuredWidth, View.MeasureSpec.EXACTLY), tall)
         lp.width = v.measuredWidth
         lp.height = v.measuredHeight
     }
@@ -365,11 +369,14 @@ class Overlay(
     private fun render() {
         val b = bubble
         b.title.text = if (hearing) "Listening" else state.name
-        b.step.text = step.orEmpty(); b.step.visibility = if (step.isNullOrEmpty()) View.GONE else View.VISIBLE
+        // With no task running, the step line names the mode a spoken task will use (display only: [step] stays null).
+        // It stays while the user holds the bubble to speak: that is when it matters, and the bubble keeps its size.
+        val shownStep = step ?: if (state in IDLE) "Spoken tasks: ${Settings(service).mode.let { if (it == Mode.DryRun) "Dry-run" else it.name }}" else null
+        b.step.text = shownStep.orEmpty(); b.step.visibility = if (shownStep.isNullOrEmpty()) View.GONE else View.VISIBLE
         b.caption.text = caption.orEmpty(); b.caption.visibility = if (caption.isNullOrEmpty()) View.GONE else View.VISIBLE
         // An error is shown whole: it is what the user reads out when a task did not start.
         b.caption.maxLines = if (state == State.Error) 8 else 3
-        b.info.contentDescription = listOfNotNull("Freefall: ${b.title.text}", step, caption, "Tap to give a task, hold to talk").joinToString(". ")
+        b.info.contentDescription = listOfNotNull("Freefall: ${b.title.text}", shownStep, caption, "Tap to give a task, hold to talk").joinToString(". ")
         b.info.visibility = if (bubbleOn) View.VISIBLE else View.GONE
         b.stop.visibility = if (claims > 0) View.VISIBLE else View.GONE
         stopShowing = claims > 0
@@ -539,7 +546,7 @@ class Overlay(
     /** main */
     internal var box: Box? = null; private set
 
-    /** Main thread. The task box: rule 1, Dry-run and Whole phone unless the user picks otherwise. */
+    /** Main thread. The task box: rule 1, Dry-run and Whole phone until the user picks; Go remembers the pick. */
     internal fun openBox() {
         // The box would cover Stop, and a task is running anyway.
         if (box != null || closed || claims > 0) return
@@ -576,7 +583,7 @@ class Overlay(
             if (on) thisApp.isChecked = true
             whole.isEnabled = !on; whole.alpha = if (on) 0.4f else 1f
         }
-        // Rule 1: Dry-run and Whole phone, unless the user chose other defaults in the app's settings.
+        // Rule 1: Dry-run and Whole phone, unless the user picked otherwise here or in the app's settings.
         (if (settings.thisApp) thisApp else whole).isChecked = true
         modes.getValue(settings.mode).isChecked = true
         lateinit var b: Box
@@ -619,7 +626,7 @@ class Overlay(
         }
     }
 
-    private fun closeBox() {
+    internal fun closeBox() {
         val b = box ?: return
         box = null
         service.getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(b.text.windowToken, 0)
@@ -632,6 +639,10 @@ class Overlay(
         val mode = b.modes.entries.first { it.value.isChecked }.key
         val thisApp = b.thisApp.isChecked
         closeBox()
+        // The pick is remembered (rule 1): the next box and every spoken task start from it.
+        // Background forces This app, so it is not taken as the user's pick of scope.
+        Settings(service).let { it.mode = mode; if (mode != Mode.Background) it.thisApp = thisApp }
+        render()
         give(text, mode, thisApp)
     }
 
@@ -1057,6 +1068,8 @@ class Overlay(
     }
 
     companion object {
+        /** States with no task running. */
+        private val IDLE = setOf(State.Idle, State.Done, State.Error)
         private const val TAG = "Freefall"
         internal const val DRIVE_OFF = "Drive is off. Turn it on in the Freefall app, under Drive."
         internal const val NOTHING_HEARD = "Nothing heard."

@@ -21,7 +21,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** The client name sent in `session.create`. */
-const val CLIENT_NAME = "freefall-android/0.1"
+const val CLIENT_NAME = "freefall-android/0.2"
 const val PLATFORM = "android"
 
 // Protocol v1 (protocol/freefall-protocol.v1.json), the parts this client speaks.

@@ -57,6 +57,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("speakReplies", false)
         set(v) { prefs.edit().putBoolean("speakReplies", v).apply() }
 
+    /** Phase 10: the longest a task may run, in minutes, one of [TASK_MINUTES]. */
+    var longestTask: Int
+        get() = prefs.getInt("longestTask", 5).takeIf { it in TASK_MINUTES } ?: 5
+        set(v) { require(v in TASK_MINUTES); prefs.edit().putInt("longestTask", v).apply() }
+
     /** The companies the user allowed to receive the screen (rule 3); null before the first yes. */
     val consent: ConsentStore = object : ConsentStore {
         override fun accepted(): Set<String>? = if (prefs.getBoolean("consentGiven", false)) prefs.getStringSet("consent", null).orEmpty().toSet() else null
@@ -69,6 +74,7 @@ class Settings(context: Context) {
 
     companion object {
         const val PREFS = "settings"
+        val TASK_MINUTES = listOf(2, 5, 15)
 
         /** The planners offered: cli.py's KEY_ENV_FOR, with the env name each key goes in. No local and no demo model. */
         val PROVIDERS: Map<String, Pair<String, String>> = linkedMapOf(

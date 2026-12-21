@@ -114,3 +114,82 @@ def test_missing_key_names_no_terminal(monkeypatch):
     monkeypatch.delenv("FREEFALL_APP_KEYS", raising=False)
     msg = str(MissingKey("anthropic", "ANTHROPIC_API_KEY", "android"))
     assert msg.startswith("No key for") and "Settings" in msg and "export" not in msg
+
+
+# ---- Phase 10 (clients/android/PLAN-v2.md): wheels, and scroll amounts on the grid ----
+
+
+@pytest.mark.parametrize("space", ["pixels", "norm1000"])
+def test_android_prompt_says_how_wheels_move(space):
+    p = system_prompt(space, platform="android")
+    assert "nothing keeps rolling afterwards" in p
+    assert "the finger goes down at X Y" in p
+    for want in (
+        "DY equal to the distance between two neighbouring values moves the wheel one value towards the one below the middle",
+        "the same distance negative moves it one value towards the one above",
+        "Move at most 3 values per scroll, then look again",
+        "Tapping the neighbouring value also moves one step",
+        "type the value instead",
+        "read the chosen value, and AM/PM",
+    ):
+        assert want in p, want
+    # The desktop prompts are as they were.
+    for desktop in ("macos", "windows", "linux"):
+        assert "Wheels and pickers" not in system_prompt(space, platform=desktop)
+
+
+def test_the_grid_note_names_scroll_amounts_only_for_android():
+    assert "scroll DX DY are on the grid too" in system_prompt("norm1000", platform="android")
+    assert "scroll DX DY are on the grid too" not in system_prompt("pixels", platform="android")
+    for desktop in ("macos", "windows", "linux"):
+        assert "DX DY are on the grid" not in system_prompt("norm1000", platform=desktop)
+
+
+def _grid_scroll(monkeypatch, platform, line):
+    """One grid model's turn, `line` then done, through the brain loop on a 1080x2400 frame."""
+    from freefall.act.executor import Executor
+    from freefall.act.quartz import DryRunBackend
+    from freefall.brain import Brain, BrainConfig
+    from freefall.capture.ring import FrameRing
+    from freefall.clock import SessionClock
+    from freefall.decide.fake import FakeDecider
+    from freefall.providers.fake import FakeProvider
+    from freefall.safety.killswitch import KillSwitch
+    from freefall.types import Frame
+
+    as_brain_host(monkeypatch, "macos")
+    clock = SessionClock()
+    ring = FrameRing()
+    ring.push(Frame(b"\xff\xd8jpeg", 1080, 2400, clock.now()))
+    provider = FakeProvider(script=[f"{line}\n", 'done "ok"\n'], chunk=5)
+    provider.coordinate_space = "norm1000"  # a grid model, such as DeepSeek
+    decider = FakeDecider({"risk": 0, "step_done": 0.9})
+    ks = KillSwitch()
+    brain = Brain(
+        provider=provider,
+        decider=decider,
+        ring=ring,
+        executor=Executor(DryRunBackend(), clock, ks),
+        gate=SafetyGate(decider, platform=platform),
+        clock=clock,
+        killswitch=ks,
+        config=BrainConfig(max_turns=2, platform=platform),
+        printer=lambda m: None,
+    )
+    result = asyncio.run(brain.run("scroll the list"))
+    return result.timings[0].command, provider.calls[0]["messages"][1].content
+
+
+@pytest.mark.parametrize(
+    "platform,expected,said",
+    [
+        # Android: DX like X (1080 px wide), DY like Y (2400 px tall), sign kept.
+        ("android", "scroll 540 1200 -108 240", "; write every X Y, and scroll DX DY, on the 0-1000 grid"),
+        # Desktop: the amounts stay as the model wrote them, as before.
+        ("macos", "scroll 540 1200 -100 100", "; write every X Y on the 0-1000 grid"),
+    ],
+)
+def test_scroll_amounts_are_converted_on_the_grid_only_for_android(monkeypatch, platform, expected, said):
+    command, context = _grid_scroll(monkeypatch, platform, "scroll 500 500 -100 100")
+    assert command == expected
+    assert said in context

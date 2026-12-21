@@ -20,6 +20,7 @@ from websockets.asyncio.server import serve as listen
 _loop = None
 _server = None
 _thread = None
+_config = None  # the running brain's Config (the app's tests read its limits)
 
 
 def _forget_keys():
@@ -48,7 +49,7 @@ def start(owner_token, overrides_json="{}", app_provider=None, keys_json="{}"):
     `serve --app-provider`. `keys_json`: {env name: key} of the keys saved in the
     app, set in this process's environment only (as the Mac app sets them in its
     brain's), with FREEFALL_APP_KEYS naming them; never logged or written."""
-    global _loop, _server, _thread
+    global _loop, _server, _thread, _config
     if _server is not None:
         raise RuntimeError("the brain is already running")
     if not isinstance(owner_token, str) or len(owner_token) < 32:
@@ -98,19 +99,19 @@ def start(owner_token, overrides_json="{}", app_provider=None, keys_json="{}"):
         loop.close()
         _forget_keys()
         raise
-    _loop, _server, _thread = loop, server, thread
+    _loop, _server, _thread, _config = loop, server, thread, config
     return server.sockets[0].getsockname()[1]
 
 
 def stop():
     """Closes the server and its sessions and ends the loop's thread, and takes
     the keys out of the environment. Does nothing more when the brain is not running."""
-    global _loop, _server, _thread
+    global _loop, _server, _thread, _config
     _forget_keys()
     if _server is None:
         return
     loop, server, thread = _loop, _server, _thread
-    _loop = _server = _thread = None
+    _loop = _server = _thread = _config = None
 
     async def close():
         server.close()

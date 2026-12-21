@@ -14,6 +14,7 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.NumberPicker
 import android.widget.TextView
 
 /**
@@ -30,7 +31,8 @@ import android.widget.TextView
  * password field the focus and shows the keyboard, so the window slides its content up. The
  * `cover` build (package freefall.fixture.cover) is a small floating window in another colour at
  * [COVER_X], [COVER_Y], [COVER_W] x [COVER_H]; with `moving_window` the whole window moves: a jump
- * down, [MOVE_MS] of sliding up by [MOVE_PX], [MOVE_MS] of rest, and again.
+ * down, [MOVE_MS] of sliding up by [MOVE_PX], [MOVE_MS] of rest, and again. `play` and `wheel`
+ * are whole other screens (see [play] and [wheel]).
  */
 class FixtureActivity : Activity() {
     companion object {
@@ -56,6 +58,7 @@ class FixtureActivity : Activity() {
             text = "Second screen"; setBackgroundColor(FIXTURE_COLOR)
         })
         if (intent.getBooleanExtra("play", false)) return setContentView(play())
+        if (intent.getBooleanExtra("wheel", false)) return setContentView(wheel())
         val cover = packageName.endsWith(".cover")
         if (intent.getBooleanExtra("secure", false)) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val query = EditText(this).apply { hint = "Search"; inputType = InputType.TYPE_CLASS_TEXT }
@@ -190,6 +193,31 @@ class FixtureActivity : Activity() {
             setPadding(48, 160, 48, 48)
             setBackgroundColor(FIXTURE_COLOR)
             listOf(said, pad, field, editor, scrolled, list).forEach(::addView)
+        }
+    }
+
+    /**
+     * The `wheel` screen (Phase 10): `wheel H M` (the values) above two stock NumberPickers, hours
+     * 0-23 and minutes 0-59, starting at 12 and 30. Their text fields take no focus, so no keyboard comes up.
+     */
+    private fun wheel(): View {
+        val said = TextView(this)
+        fun picker(max: Int, start: Int) = NumberPicker(this).apply {
+            minValue = 0; maxValue = max; value = start
+            descendantFocusability = NumberPicker.FOCUS_BLOCK_DESCENDANTS
+        }
+        val hours = picker(23, 12)
+        val minutes = picker(59, 30)
+        fun show() { said.text = "wheel ${hours.value} ${minutes.value}" }
+        show()
+        hours.setOnValueChangedListener { _, _, _ -> show() }
+        minutes.setOnValueChangedListener { _, _, _ -> show() }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 160, 48, 48)
+            setBackgroundColor(FIXTURE_COLOR)
+            addView(said)
+            addView(LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; addView(hours); addView(minutes) })
         }
     }
 }
