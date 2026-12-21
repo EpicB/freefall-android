@@ -410,9 +410,11 @@ class FreefallService : AccessibilityService() {
 
     /**
      * Phase 12: upstream's stop phrases ("cancel", "never mind", ...), through android_brain. Asked only about a
-     * sentence said to Freefall while a task runs, never for other speech (rule 12); blocking, off the main thread.
+     * sentence said to Freefall, idle or working, never for other speech (rule 12); blocking, off the main thread.
+     * ponytail: the first call starts Python, so the first sentence said to Freefall waits for that; upgrade: start
+     * Python when the listening loop starts.
      */
-    internal fun isStop(text: String): Boolean = pyBrain().callAttr("is_stop", text).toBoolean()
+    internal fun isStop(text: String): Boolean = synchronized(brainLock) { pyBrain().callAttr("is_stop", text).toBoolean() }
 
     /** The user's Stop: no later command acts. */
     suspend fun stop() { lock.withLock { open }?.session?.stop() }

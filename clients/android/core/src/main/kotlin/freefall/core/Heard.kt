@@ -32,6 +32,8 @@ data class Words(val work: String = WORK_WORD, val stop: String = STOP_WORD) {
             work.isBlank() || stop.isBlank() -> "A word cannot be empty."
             !work.any(Char::isLetter) || !stop.any(Char::isLetter) -> "A word needs at least one letter."
             norm(work) == norm(stop) -> "The two words must differ."
+            // Said alone it must stop: [stopAlone] skips the filler words, so "ok" or "please stop" would never match.
+            !stopAlone(stop, stop) -> "That stop word would never be heard: “hey”, “ok”, “okay” and “please” are skipped. Pick another."
             else -> null
         }
     }
@@ -78,10 +80,11 @@ fun addressed(heard: String, work: String): String? {
     return null
 }
 
-/** The stop word alone, give or take a "please", "hey" or "ok". */
+/** The stop word alone, also said several times ("stop, stop"), give or take a "please", "hey" or "ok". */
 private fun stopAlone(text: String, stop: String): Boolean {
-    val words = TOKEN.findAll(text).map { norm(it.value) }.filter { it !in POLITE && it != "please" }.toList()
-    return words.isNotEmpty() && words.joinToString("") == norm(stop)
+    val said = TOKEN.findAll(text).map { norm(it.value) }.filter { it !in POLITE && it != "please" }.joinToString("")
+    val n = norm(stop)
+    return n.isNotEmpty() && said.isNotEmpty() && said.replace(n, "").isEmpty()
 }
 
 /**
@@ -107,9 +110,9 @@ fun route(
     if (held) {
         val said = rest?.takeIf { it.isNotEmpty() } ?: text
         return when {
-            !working -> Heard.Task(said)
-            stopAlone(said, words.stop) || isStop(said) -> Heard.Stop
-            else -> Heard.Steer(said)
+            stopAlone(said, words.stop) || isStop(said) -> if (working) Heard.Stop else Heard.Drop // no "stop" task
+            working -> Heard.Steer(said)
+            else -> Heard.Task(said)
         }
     }
     return when {

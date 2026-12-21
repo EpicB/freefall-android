@@ -540,15 +540,17 @@ class Overlay(
             // Phase 12: the hold addresses Freefall. Idle, a task; working, a stop phrase stops, anything else steers.
             // Nothing goes to a busy brain: phase 8 sent the text to the running task, which the brain refused unless it was a stop.
             val working = withContext(Dispatchers.Main) { claims > 0 || pill != null }
-            val r = route(text, working, Settings(service).words, held = true, isStop = stopPhrase(working))
+            val r = route(text, working, Settings(service).words, held = true, isStop = stopPhrase)
             withContext(Dispatchers.Main) { act(r) }
         }
         return true
     }
 
-    /** Upstream's stop phrases, asked only while a task runs: Python never starts for idle speech (rule 12). */
-    private fun stopPhrase(working: Boolean): (String) -> Boolean =
-        if (working) { t -> runCatching { service.isStop(t) }.getOrDefault(false) } else { _ -> false }
+    /**
+     * Upstream's stop phrases. [route] asks only about a sentence said to Freefall (rule 12), idle too: idle, a stop
+     * phrase is no task ("freefall, cancel" would else start a task named "cancel").
+     */
+    private val stopPhrase: (String) -> Boolean = { t -> runCatching { service.isStop(t) }.getOrDefault(false) }
 
     /** Main thread: what a sentence said to Freefall does ([route]). Stop: the user's Stop. Steer: Stop, then the new task. */
     private fun act(r: Heard) {
@@ -585,15 +587,15 @@ class Overlay(
     /** The microphone is open for the loop. main */
     internal var loopOpen = false; private set
     /**
-     * MainActivity's "Try your words", set while its screen shows: what the loop hears is shown there and acts on
-     * nothing. The one place overheard speech is shown. main
+     * MainActivity's "Try your words", set while its screen shows: what the loop hears is shown there and starts
+     * nothing; a stop still stops (rule 7). The one place overheard speech is shown. main
      */
     internal var tryWords: ((String) -> Unit)? = null
     /** The last sentence not said to Freefall, and when: "the sentence before" a lone work word. Memory only (rule 12). main */
     private var before: Pair<String, Long>? = null
 
-    /** The audio mode changed (a call came or went). Tests call it after changing [callOn]. */
-    internal fun modeChanged() = ui { if (callOn()) session?.cancel(); wake.trySend(Unit) }
+    /** The audio mode changed (a call came or went): a call closes the microphone, the loop's and a hold's (rule 13). Tests call it after changing [callOn]. */
+    internal fun modeChanged() = ui { if (callOn()) { listening?.cancel(); session?.cancel() }; wake.trySend(Unit) }
 
     /** Starts or ends the loop as the stored switch and the stored yes say (any thread). */
     fun keepListening() = ui {
@@ -664,9 +666,9 @@ class Overlay(
         val working = claims > 0 || pill != null
         val b = before?.takeIf { now - it.second <= Tuning.BEFORE_WORD_MS }?.first
         val words = Settings(service).words
-        val r = withContext(Dispatchers.Default) { route(text, working, words, guarded = guarded, before = b, isStop = stopPhrase(working)) }
+        val r = withContext(Dispatchers.Default) { route(text, working, words, guarded = guarded, before = b, isStop = stopPhrase) }
         if (r == Heard.Other) { if (!guarded) before = text to now } else if (r != Heard.Drop) before = null
-        tryWords?.let { it(tried(text, r)); return }
+        tryWords?.let { it(tried(text, r)); if (r != Heard.Stop) return } // rule 7: a stop acts there too
         act(r)
     }
 

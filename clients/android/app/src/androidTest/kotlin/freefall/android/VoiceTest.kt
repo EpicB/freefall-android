@@ -17,6 +17,7 @@ import freefall.android.Device.FIXTURE
 import freefall.android.Device.shell
 import freefall.android.Device.waitFor
 import freefall.core.AxNode
+import freefall.core.Heard
 import freefall.core.Hooks
 import freefall.core.Mode
 import freefall.core.Recogniser
@@ -40,6 +41,7 @@ import org.junit.After
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -598,7 +600,10 @@ class VoiceTest {
         assertFalse(title(), title().contains("listening"))
     }
 
-    /** Rule 13: a call (any audio mode but normal, through the hook) closes the loop's microphone at once; a hold is refused; after it, listening again. */
+    /**
+     * Rule 13: a call (any audio mode but normal, through the hook) closes the loop's microphone at once; a hold is
+     * refused; after it, listening again. A hold that is under way when the call comes is closed too.
+     */
     @Test fun rule13_aCallClosesTheMicrophone() {
         default()
         val e = keepListening(Ear(endMs = 30_000))
@@ -611,6 +616,18 @@ class VoiceTest {
         Device.onMain { ov.callOn = { false } }
         ov.modeChanged()
         sessions(e, 2, 5_000)
+        // A hold under way: its session is closed by the call, not left open until the finger lifts.
+        listeningOff()
+        val h = ear(Ear(endMs = 30_000))
+        val held = thread { hold(4_000) }
+        waitFor("Listening", 5_000) { title().takeIf { it == "Listening" } }
+        Device.onMain { ov.callOn = { true } }
+        ov.modeChanged()
+        waitFor("the hold's session closed", 2_000) { h.cancelled.get().takeIf { it } }
+        assertFalse(title(), title() == "Listening")
+        held.join()
+        Device.onMain { ov.callOn = { false } }
+        ov.modeChanged()
     }
 
     /** Rule 13: with the confirmation pill up, "allow" and "yes" change nothing; the stop word answers it no. */
@@ -707,6 +724,64 @@ class VoiceTest {
         assertTrue(rec, rec.startsWith("Freefall 0.2, background, This app\nRequest: search for Jev\nThe user added while this was running:\nmake it Jo instead\n"))
         assertTrue("no stop before the steer: ${seen.labels}", "Paused" in seen.labels)
         assertEquals(listOf("search for Jev", "make it Jo instead"), waitFor("remembered", 10_000) { s.memory.all().takeIf { it.size == 2 } })
+    }
+
+    /** A steer hands its task over only once the running one has stopped (the brain's Paused): the brain refuses text while it is busy. */
+    @Test fun aSteerWaitsUntilTheTaskHasStopped() = scripted("wait 8000\n---\ndone \"found\"") {
+        default()
+        Settings(ctx).mode = Mode.Background
+        val seen = s.hooks as Yes
+        ear(Ear("search for Jev"))
+        hold(1_000)
+        waitFor("working", 20_000) { seen.labels.takeIf { "Working" in it } }
+        val idle = { seen.labels.toList().count { it == "Paused" || it == "Listening" } } // a copy: labels still arrive
+        val n = idle()
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        assertNotNull("the steer gave up", runBlocking { s.steer("make it Jo instead") })
+        assertTrue("steer() came back while the task still ran: ${seen.labels}", idle() > n)
+        Log.i("VoiceTest", "verify: a steer's wait for the stopped task: ${android.os.SystemClock.elapsedRealtime() - t0} ms")
+    }
+
+    /**
+     * "Try your words" (the app's own screen shows): what the loop hears is shown there and starts nothing.
+     * Rule 7: a stop said then still stops (here it answers the pill no).
+     */
+    @Test fun rule7_tryYourWordsActsOnNothingButAStop() = withScope { scope ->
+        default()
+        val lines = Collections.synchronizedList(mutableListOf<String>())
+        Device.onMain { ov.tryWords = { lines += it } }
+        val e = keepListening(Ear("freefall, open the clock", endMs = 600))
+        sessions(e, 2, 30_000)
+        assertEquals(listOf(Overlay.tried("freefall, open the clock", Heard.Task("open the clock"))), lines.toList())
+        assertNull("a task started from the try line", s.lastTask)
+        val pill = scope.async { ov.confirm("Press Search", 60.0) }
+        waitFor("the pill", 10_000) { main { ov.pill }?.takeIf { up(it.root) } }
+        ear(Ear("stop", endMs = 600))
+        assertEquals("the stop word did not answer no", false, runBlocking { withTimeoutOrNull(10_000) { pill.await() } })
+        assertEquals(Overlay.tried("stop", Heard.Stop), lines.last())
+        assertNull("a task started", s.lastTask)
+    }
+
+    /**
+     * Idle, a stop phrase said to Freefall is no task: upstream's phrases through the real `is_stop` in the embedded
+     * Python, by the loop and by a hold, and the user's stop word.
+     */
+    @Test fun idleAStopPhraseStartsNoTask() {
+        default()
+        s.brainConfig = brainConfig("fake:demo")
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val e = keepListening(Ear("freefall, cancel", "freefall never mind", "freefall, stop", endMs = 600))
+        sessions(e, 2, 60_000) // the first sentence is handled: Python, if this is its first use, has started
+        Log.i("VoiceTest", "verify: the first sentence said to Freefall was handled ${android.os.SystemClock.elapsedRealtime() - t0 - 600} ms after it was heard")
+        sessions(e, 4, 30_000)
+        listeningOff()
+        ear(Ear("cancel"))
+        hold(1_000)
+        waitFor("the caption", 5_000) { caption()?.takeIf { it == "cancel" } }
+        Thread.sleep(3_000) // a task would be on record by now: task() records it before anything else
+        assertNull("a stop phrase became a task: ${s.lastTask?.text()}", s.lastTask)
+        assertEquals(0, (s.hooks as Yes).asked.get())
+        assertTrue(s.memory.all().toString(), s.memory.all().isEmpty())
     }
 
     // ---- spoken replies -------------------------------------------------------------------

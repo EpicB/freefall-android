@@ -37,6 +37,14 @@ class HeardTest {
         assertEquals(Heard.Stop, route("freefall stop", working = true))
         assertEquals(Heard.Stop, route("stop, freefall", working = true))
         assertEquals(Heard.Stop, route("please stop", working = true))
+        // Said several times it is still the stop word alone (upstream's own is_stop takes "stop, stop" too).
+        assertEquals(Heard.Stop, route("stop stop", working = true))
+        assertEquals(Heard.Stop, route("Stop! Stop! Stop!", working = true))
+        assertEquals(Heard.Stop, route("freefall stop stop", working = true))
+        // A longer word, or a sentence around it, is not the stop word.
+        assertEquals(Heard.Other, route("stopping", working = true))
+        assertEquals(Heard.Other, route("stop sign", working = true))
+        assertEquals(Heard.Other, route("non stop", working = true))
     }
 
     @Test fun working_theWordAndAnUpstreamStopPhraseStops() {
@@ -76,6 +84,10 @@ class HeardTest {
         assertEquals(Heard.Drop, route("stop", working = false))
         assertEquals(Heard.Drop, route("freefall stop", working = false))
         assertEquals(Heard.Drop, route("freefall, cancel", working = false, isStop = upstream))
+        // The same for a hold: a "stop" that comes just after the task ended is no task either.
+        assertEquals(Heard.Drop, route("stop", working = false, held = true))
+        assertEquals(Heard.Drop, route("stop stop", working = false, held = true))
+        assertEquals(Heard.Drop, route("cancel", working = false, held = true, isStop = upstream))
         // Working, the word alone: nothing.
         assertEquals(Heard.Drop, route("freefall", working = true, before = "open the clock"))
     }
@@ -113,6 +125,15 @@ class HeardTest {
         assertEquals("A word needs at least one letter.", Words.refusal("freefall", "123"))
         assertEquals("The two words must differ.", Words.refusal("Free fall", "freefall!"))
         assertNull(Words.refusal("freefall", "stop"))
+        // A stop word that could never be heard as a stop (the filler words are skipped) is refused; a work word may be one.
+        for (s in listOf("ok", "Okay!", "please", "hey", "please stop", "ok halt"))
+            assertEquals("That stop word would never be heard: “hey”, “ok”, “okay” and “please” are skipped. Pick another.", Words.refusal("freefall", s), s)
+        assertNull(Words.refusal("ok", "stop"))
+        assertEquals(Heard.Task("open the clock"), route("ok open the clock", working = false, words = Words("ok", "stop")))
+        for (s in listOf("Halt", "stop it", "no no")) { // a stop word that is accepted stops when said alone
+            assertNull(Words.refusal("freefall", s), s)
+            assertEquals(Heard.Stop, route(s, working = true, words = Words("freefall", s)), s)
+        }
     }
 
     @Test fun addressedCutsTheWordOff() {

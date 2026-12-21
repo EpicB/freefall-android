@@ -47,7 +47,7 @@ class MainActivity : Activity() {
         private const val MIC_REQUEST = 1
         /** Phase 12: shown the first time Keep listening is turned on; it goes on only with the yes. */
         internal const val LISTEN_TEXT = "While the screen is on and unlocked, the microphone stays open and your phone turns speech into text. Android shows its microphone dot. No sound leaves the phone. Only what you say to Freefall, with your word, becomes a task and goes to your model provider, together with the last 10 things you asked it. Typed tasks are remembered too. Everything else is dropped after a few seconds and never saved. Anyone the microphone hears can give a task with your word, so risky steps still ask on the screen, by touch. Listening uses more battery."
-        internal const val TRY_IDLE = "Try your words: say something while this screen shows. Nothing you say here is acted on."
+        internal const val TRY_IDLE = "Try your words: say something while this screen shows. Nothing you say here starts a task or adds to one. Your stop word still stops a running task."
         internal const val MIC_REFUSED = "The microphone is not allowed, so holding the bubble does nothing. If the button below brings no question from Android, allow the microphone in Android's settings: Apps, Freefall, Permissions."
     }
 
