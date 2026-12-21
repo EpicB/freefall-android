@@ -140,6 +140,7 @@ object Tuning {
     /** Least size of anything the user touches (Android's accessibility guideline). */
     const val TOUCH_DP = 48
     const val PAD_DP = 12
+    /** The ink layer's label boxes. */
     const val CORNER_DP = 16
     const val TEXT_SP = 16f
     const val SMALL_SP = 14f
@@ -205,4 +206,26 @@ object Tuning {
     const val LOOP_CHECK_MS = 2_000L
     /** A steer waits this long for the running task to stop; then the steer is dropped and the bubble says so. */
     const val STEER_WAIT_MS = 10_000L
+
+    // ---- the look (Phase 13; upstream's Theme.swift: radius, spacing, durations) ----
+    /** The bubble's label and the pill: upstream's `bubble` and `popover` radius. */
+    const val LABEL_RADIUS_DP = 14
+    /** The task box and the consent question: a window's radius. */
+    const val PANEL_RADIUS_DP = 16
+    /** The app screen's cards. */
+    const val CARD_RADIUS_DP = 12
+    /** Text fields. */
+    const val FIELD_RADIUS_DP = 8
+    /** The drop beside the bubble's label, ring included: the bubble's touch height too. */
+    const val DROP_DP = 52
+    /** Stop: taller than the least touch size, as the button that matters most. */
+    const val STOP_DP = 56
+    /** Between Stop and the bubble under it. */
+    const val STOP_GAP_DP = 8
+    /** The pill's countdown ring. */
+    const val RING_DP = 40
+    /** The box, the pill and the question fade in this long (upstream's `fast`); they go at once. Stop never fades. */
+    const val FADE_MS = 180L
+    /** One turn of the ring around the drop while a task runs (upstream's shimmer, 1.1 s). Off when the system's animations are. */
+    const val SPIN_MS = 1100L
 }

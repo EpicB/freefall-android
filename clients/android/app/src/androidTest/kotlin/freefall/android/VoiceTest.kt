@@ -134,7 +134,7 @@ class VoiceTest {
     private fun onScreen(v: View): Rect = main { IntArray(2).also(v::getLocationOnScreen).let { Rect(it[0], it[1], it[0] + v.width, it[1] + v.height) } }
     private fun tap(v: View) = onScreen(v).let { shell("input tap ${it.centerX()} ${it.centerY()}") }
     private fun up(v: View) = main { v.isAttachedToWindow && v.isShown && v.width > 0 }
-    private fun stopShown() = main { ov.bubble.stop.visibility == View.VISIBLE && ov.bubble.root.isAttachedToWindow }
+    private fun stopShown() = main { ov.bubble.stop.visibility == View.VISIBLE && ov.bubble.stop.isAttachedToWindow }
     private fun default(): Target = Device.start(FIXTURE).let { Device.waitFixtureInFront(s) }
     private fun AxNode.says(text: String) = listOf(title, label, value).any { it?.contains(text) == true }
     private fun query(t: Target) = waitFor("the query field", 10_000) { Device.treeOf(s, t).firstOrNull { it.role == "field" && it.placeholder == "Search" } }

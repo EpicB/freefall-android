@@ -107,7 +107,7 @@ class AppShellTest {
     private fun onScreen(v: View): Rect = main { IntArray(2).also(v::getLocationOnScreen).let { Rect(it[0], it[1], it[0] + v.width, it[1] + v.height) } }
     private fun tap(v: View) = onScreen(v).let { shell("input tap ${it.centerX()} ${it.centerY()}") }
     private fun up(v: View) = main { v.isAttachedToWindow && v.isShown && v.width > 0 }
-    private fun stopShown() = main { ov.bubble.stop.visibility == View.VISIBLE && ov.bubble.root.isAttachedToWindow }
+    private fun stopShown() = main { ov.bubble.stop.visibility == View.VISIBLE && ov.bubble.stop.isAttachedToWindow }
     private fun default(): Target = Device.start(FIXTURE).let { Device.waitFixtureInFront(s) }
     private fun AxNode.says(text: String) = listOf(title, label, value, placeholder).any { it?.contains(text) == true }
 
@@ -925,6 +925,103 @@ class AppShellTest {
             waitFor("the loop's microphone closed", 5_000) { (!main { ov.loopOpen }).takeIf { it } }
             Device.onMain { ov.recogniser = AndroidRecogniser(s); ov.micAllowed = realMic }
         }
+    }
+
+    // ---- Phase 13: the look ---------------------------------------------------------------
+
+    /**
+     * Phase 13: every pair of words and what lies under them keeps at least 4.5 to 1 (WCAG AA), in the light
+     * palette and the dark one, from the colour values the app and the overlay use. A see-through colour is
+     * laid over what it lies on first. The marks on the drop are shapes, not words, and are not here.
+     */
+    @Test fun everyTextColourKeepsItsContrast() {
+        fun palette(night: Boolean) = ctx.createConfigurationContext(android.content.res.Configuration(ctx.resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                if (night) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
+        })
+        fun over(top: Int, under: Int): Int {
+            val a = (top ushr 24) / 255.0
+            fun ch(shift: Int) = ((top shr shift and 0xFF) * a + (under shr shift and 0xFF) * (1 - a)).toInt()
+            return (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+        }
+        fun lum(c: Int) = listOf(16, 8, 0).map { sh -> (c shr sh and 0xFF) / 255.0 }
+            .map { if (it <= 0.03928) it / 12.92 else Math.pow((it + 0.055) / 1.055, 2.4) }
+            .let { 0.2126 * it[0] + 0.7152 * it[1] + 0.0722 * it[2] }
+        fun ratio(a: Int, b: Int) = (maxOf(lum(a), lum(b)) + 0.05) / (minOf(lum(a), lum(b)) + 0.05)
+        val failed = mutableListOf<String>()
+        for (night in listOf(false, true)) {
+            val p = palette(night)
+            fun c(id: Int) = p.getColor(id)
+            val surface = c(R.color.surface); val sunken = c(R.color.surfaceSunken)
+            val pairs = listOf(
+                "ink on surface" to (c(R.color.ink) to surface),
+                "ink2 on surface" to (c(R.color.ink2) to surface),
+                "ink on sunken" to (c(R.color.ink) to sunken),
+                "ink2 on sunken" to (c(R.color.ink2) to sunken),
+                "ink on a plain button on surface" to (c(R.color.ink) to over(c(R.color.hairlineStrong), surface)),
+                "ink on a plain button on sunken" to (c(R.color.ink) to over(c(R.color.hairlineStrong), sunken)),
+                "onCanopy on canopy" to (c(R.color.onCanopy) to c(R.color.canopy)),
+                "onCanopy on landed" to (c(R.color.onCanopy) to c(R.color.landed)),
+                "white on Stop" to (0xFFFFFFFF.toInt() to Overlay.STOP),
+            )
+            for ((name, pair) in pairs) {
+                val r = ratio(pair.first, pair.second)
+                Log.i(TAG, "verify: contrast ${if (night) "dark" else "light"} $name ${"%.2f".format(r)}")
+                if (r < 4.5) failed += "${if (night) "dark" else "light"} $name ${"%.2f".format(r)}"
+            }
+        }
+        assertTrue("under 4.5 to 1: $failed", failed.isEmpty())
+    }
+
+    /**
+     * Phase 13: no view that takes a touch is under 48 dp either way, in every Freefall window (the bubble, Stop,
+     * the pill, the task box, the consent question) and on the app's screens (the disclosure, the settings with
+     * the Keep listening text open).
+     */
+    @Test fun everyTouchTargetIsAtLeast48dp() = withScope { scope ->
+        val least = (Tuning.TOUCH_DP * ctx.resources.displayMetrics.density).toInt()
+        val small = mutableListOf<String>()
+        var seen = 0
+        fun walk(v: View) {
+            if (!v.isShown) return
+            if (v.isClickable || v.isLongClickable) {
+                seen++
+                if (v.width < least || v.height < least) small += "${v.javaClass.simpleName} '${(v as? android.widget.TextView)?.text ?: v.contentDescription}' ${v.width}x${v.height}"
+            }
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        fun check(v: View) = Device.onMain { walk(v) }
+        val release = runBlocking { ov.claimStop() }!!
+        waitFor("Stop", 5_000) { stopShown().takeIf { it } }
+        check(ov.bubble.root); check(ov.bubble.stop)
+        val asked = scope.async { ov.confirm("Press Search", 30.0) }
+        val p = waitFor("the pill", 5_000) { main { ov.pill }?.takeIf { up(it.root) } }
+        check(p.root)
+        Device.onMain { p.cancel.performClick() }
+        asked.within()
+        release()
+        waitFor("Stop gone", 5_000) { (!stopShown()).takeIf { it } }
+        Thread.sleep(300) // the first moments after Stop goes ("Device facts")
+        Device.onMain { ov.openBox() }
+        val b = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+        check(b.root)
+        Device.onMain { ov.closeBox() }
+        val consent = scope.async { ov.askConsent(listOf("Demo"), listOf("Demo")) }
+        val q = question()
+        check(q.root)
+        Device.onMain { q.cancel.performClick() }
+        assertFalse(consent.within())
+        val d = launch()
+        waitFor("the disclosure", 5_000) { main { d.agree }?.takeIf { up(it) } }
+        check(d.window.decorView)
+        scenario?.close(); scenario = null
+        val a = app()
+        waitFor("the settings", 5_000) { main { a.status }?.takeIf { up(it) } }
+        Device.onMain { a.listenSwitch!!.performClick() } // the Keep listening text and its yes; nothing turns on
+        assertEquals(View.VISIBLE, main { a.listenConsent!!.visibility })
+        check(a.window.decorView)
+        Log.i(TAG, "verify: touch targets looked at $seen, under 48 dp ${small.size}")
+        assertTrue("under 48 dp: $small", small.isEmpty())
     }
 
     private fun tapButton(a: MainActivity, label: String) = Device.onMain {

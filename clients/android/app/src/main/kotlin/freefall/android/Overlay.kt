@@ -17,6 +17,15 @@ import android.graphics.PointF
 import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
+import android.animation.ValueAnimator
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.view.ContextThemeWrapper
+import android.widget.CompoundButton
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.chip.Chip
+import com.google.android.material.chip.ChipGroup
+import com.google.android.material.materialswitch.MaterialSwitch
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -38,8 +47,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 import android.window.OnBackInvokedDispatcher
@@ -88,7 +95,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * Phase 6 (Phase 7 adds the consent question): the companion bubble with its Stop button, the task box, the confirmation pill and the
  * ink layer. Every one is a TYPE_ACCESSIBILITY_OVERLAY window of the service, which needs no
- * "display over other apps" permission. Plain framework views: they need no theme in a service window.
+ * "display over other apps" permission. Phase 13: Material views in the app's own theme, through [look].
  *
  * Views and the fields marked "main" are touched on the main thread only. Hooks come from the
  * session's threads and post to it; nothing here makes the main thread wait for the session.
@@ -252,10 +259,13 @@ class Overlay(
         Log.i(TAG, "display $old -> $d")
         inkView?.clear()
         for ((v, s) in shown.toList()) {
-            val right = s.lp.x + s.lp.width + offset(s).x >= old.width() - 1
             s.off = null; s.odd = 0 // measured on the old display
+            if (v === bubble.stop) continue // by its own rule below
+            val right = s.lp.x + s.lp.width + offset(s).x >= old.width() - 1
             move(v, if (right) d.width() else s.lp.x * d.width() / old.width(), s.lp.y * d.height() / old.height())
         }
+        // Stop again above the bubble, on the screen (rule 7).
+        if (shown[bubble.stop] != null) { roomForStop(); stopAt().let { move(bubble.stop, it.x, it.y) } }
         // The pill and the consent question again, by their own rules: they must not land on Stop.
         pill?.root?.let { r -> if (shown[r] != null) pillAt(r).let { move(r, it.x, it.y) } }
         question?.root?.let { r -> if (shown[r] != null) questionRoom().let { room -> move(r, questionX(r, room), questionY(r, room), room) } }
@@ -266,32 +276,60 @@ class Overlay(
 
     // ---- views ------------------------------------------------------------------------------
 
-    private fun panel() = GradientDrawable().apply { setColor(PANEL); cornerRadius = dp(Tuning.CORNER_DP).toFloat() }
+    /**
+     * Phase 13: the overlay's views are Material ones in the app's theme, always in its dark palette
+     * (values-night): they sit over any app, light or dark, and look the same on both (README, "Phase 13").
+     * Only the night bit is overridden, so the font size and the rest still follow the system.
+     */
+    private val look: Context = ContextThemeWrapper(
+        service.createConfigurationContext(Configuration().apply { uiMode = Configuration.UI_MODE_NIGHT_YES }), R.style.Theme_Freefall,
+    )
+    private fun c(id: Int) = look.getColor(id)
 
-    private fun text(size: Float, bold: Boolean = false) = TextView(service).apply {
-        setTextColor(Color.WHITE)
+    private fun round(fill: Int, radiusDp: Int, stroke: Int? = null) = GradientDrawable().apply {
+        setColor(fill); cornerRadius = dp(radiusDp).toFloat(); stroke?.let { setStroke(dp(1), it) }
+    }
+
+    private fun panel(radiusDp: Int = Tuning.PANEL_RADIUS_DP) = round(c(R.color.surface), radiusDp, c(R.color.hairlineStrong))
+
+    private fun text(size: Float, bold: Boolean = false, colour: Int = c(R.color.ink)) = TextView(look).apply {
+        setTextColor(colour)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, size)
         if (bold) setTypeface(typeface, android.graphics.Typeface.BOLD)
     }
 
-    private fun button(label: String, colour: Int, onClick: () -> Unit) = Button(service).apply {
+    /** A pill button: filled in the brand orange with dark text (white on orange is 3 to 1), or plain on the panel. */
+    private fun button(label: String, filled: Boolean, onClick: () -> Unit) = MaterialButton(look).apply {
         text = label
         isAllCaps = false
-        setTextColor(Color.WHITE)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
-        background = GradientDrawable().apply { setColor(colour); cornerRadius = dp(Tuning.CORNER_DP).toFloat() }
+        insetTop = 0; insetBottom = 0
+        cornerRadius = dp(Tuning.TOUCH_DP / 2)
+        backgroundTintList = ColorStateList.valueOf(c(if (filled) R.color.canopy else R.color.hairlineStrong))
+        setTextColor(c(if (filled) R.color.onCanopy else R.color.ink))
+        // Nothing drawn outside the window (rule 5): no shadow.
+        elevation = 0f; stateListAnimator = null
         minHeight = dp(Tuning.TOUCH_DP); minimumHeight = dp(Tuning.TOUCH_DP)
         minWidth = dp(Tuning.TOUCH_DP * 2); minimumWidth = dp(Tuning.TOUCH_DP * 2)
         setOnClickListener { onClick() }
     }
 
-    private fun column(padded: Boolean = true) = LinearLayout(service).apply {
+    private fun column(padded: Boolean = true) = LinearLayout(look).apply {
         orientation = LinearLayout.VERTICAL
-        if (padded) { val p = dp(Tuning.PAD_DP); setPadding(p, p, p, p); background = panel() }
+        if (padded) { val p = dp(Tuning.PAD_DP + 4); setPadding(p, p, p, p); background = panel() }
+    }
+
+    /** Fades a window's view in; it goes at once. Not with the system's animations off, and never Stop or the bubble (rule 7). */
+    private fun fadeIn(v: View) {
+        if (!ValueAnimator.areAnimatorsEnabled()) return
+        v.alpha = 0f
+        // From the first frame that is out: a new window shows some 100 ms after its first draw, and a fade started
+        // at once was over but for 50 ms before anything showed (measured, README "Device facts", phase 13).
+        v.viewTreeObserver.registerFrameCommitCallback { v.animate().alpha(1f).setDuration(Tuning.FADE_MS).start() }
     }
 
     /** A scrolling view never taller than `maxHeight()`: what does not fit a turned display scrolls. */
-    private inner class Scroller(private val maxHeight: () -> Int) : ScrollView(service) {
+    private inner class Scroller(private val maxHeight: () -> Int) : ScrollView(look) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
             val most = maxHeight().coerceAtLeast(dp(Tuning.TOUCH_DP))
             val h = View.MeasureSpec.getSize(heightMeasureSpec)
@@ -339,28 +377,52 @@ class Overlay(
         speaker?.close(); speaker = null
     }
 
-    // ---- the bubble and Stop: one window ------------------------------------------------------
+    // ---- the bubble, and Stop in a window of its own -----------------------------------------
 
     /**
-     * `info` is the bubble proper (state, step, caption); `stop` shows above it while a task runs. Above, because
-     * the window keeps its top, and its width too while Stop shows (Stop alone sets it: `info` fills what there is),
-     * so Stop holds its place while the text under it grows and shrinks, and a finger on its way to Stop still
-     * lands on it (rule 7; phase 10 review: under the text it went 23 px up as a task began and 135 px down under
-     * three lines of caption, and a tap missed it once in a whole run).
+     * `info` is the bubble proper: a label (state, step, caption) and Freefall's drop, coloured by the state.
+     * Phase 13: Stop is a window of its own, put up above the bubble, right sides lined up, when a task begins.
+     * While it shows it moves only with a drag of the bubble and when the display turns, never when the label
+     * changes, and the bubble stays where it is as Stop comes and goes (rule 7). Until phase 12 the two shared
+     * one window, which moved as Stop came and went, and for some 50 ms the system still took touches at its
+     * old place (README, "Device facts").
      */
     internal inner class Bubble {
-        val root = column()
-        val info = column(padded = false)
+        val root = LinearLayout(look)
+        val info = LinearLayout(look)
+        val label = column(padded = false)
         val title = text(Tuning.TEXT_SP, bold = true)
-        val step = text(Tuning.SMALL_SP)
-        val caption = text(Tuning.SMALL_SP).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
-        val stop = button("Stop", STOP) { stopNow() }.apply {
+        val step = text(Tuning.SMALL_SP, colour = c(R.color.ink2))
+        val caption = text(Tuning.SMALL_SP, colour = c(R.color.ink2)).apply { maxLines = 3; ellipsize = TextUtils.TruncateAt.END }
+        val drop = DropView(look).apply { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        val stop = MaterialButton(look).apply {
+            text = "Stop"
             contentDescription = "Stop the task"
+            isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.STOP_SP)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            backgroundTintList = ColorStateList.valueOf(STOP)
+            insetTop = 0; insetBottom = 0
+            cornerRadius = dp(Tuning.STOP_DP / 2)
+            elevation = 0f; stateListAnimator = null // nothing drawn outside its window (rule 5)
+            minHeight = dp(Tuning.STOP_DP); minimumHeight = dp(Tuning.STOP_DP)
+            minWidth = dp(Tuning.TOUCH_DP * 2); minimumWidth = dp(Tuning.TOUCH_DP * 2)
+            visibility = View.GONE
+            setOnClickListener { stopNow() }
         }
 
         init {
-            listOf(title, step, caption).forEach { it.maxWidth = dp(Tuning.BUBBLE_MAX_DP); info.addView(it) }
+            listOf(title, step, caption).forEach { it.maxWidth = dp(Tuning.BUBBLE_MAX_DP); label.addView(it) }
+            val p = dp(Tuning.PAD_DP)
+            label.setPadding(p, p / 2, p, p / 2)
+            label.background = panel(Tuning.LABEL_RADIUS_DP)
+            label.minimumHeight = dp(Tuning.TOUCH_DP)
+            label.gravity = Gravity.CENTER_VERTICAL
+            info.orientation = LinearLayout.HORIZONTAL
+            info.gravity = Gravity.CENTER_VERTICAL
+            info.addView(label)
+            info.addView(drop, LinearLayout.LayoutParams(dp(Tuning.DROP_DP), dp(Tuning.DROP_DP)))
             info.minimumWidth = dp(Tuning.TOUCH_DP); info.minimumHeight = dp(Tuning.TOUCH_DP)
             info.isClickable = true
             info.setOnClickListener { if (box == null) openBox() else closeBox() }  // openBox does nothing while Stop shows
@@ -368,7 +430,6 @@ class Overlay(
             // gets here: Drag takes every touch, and a held one listens until it is let go.
             info.setOnLongClickListener { listen(held = false); true }
             info.setOnTouchListener(Drag())
-            root.addView(stop, spaced().apply { topMargin = 0; bottomMargin = dp(Tuning.PAD_DP / 2) })
             root.addView(info)
         }
     }
@@ -382,8 +443,6 @@ class Overlay(
     @Volatile var stopShowing = false; private set
     /** main. Where the bubble was when it was last taken down. */
     private var lastAt: Point? = null
-    /** main. How far up the window went to let Stop in above the bubble; it comes back down as far when Stop goes. */
-    private var raised = 0
 
     /** Main thread. Shows or hides the bubble. */
     fun showBubble(on: Boolean) {
@@ -392,7 +451,7 @@ class Overlay(
         render()
     }
 
-    /** Main thread: the window as the state, the claims and [bubbleOn] want it. Throws nothing. */
+    /** Main thread: the windows as the state, the claims and [bubbleOn] want them. Throws nothing. */
     private fun render() {
         val b = bubble
         b.title.text = if (hearing) "Listening" else if (loopOpen) "${state.name} · listening" else state.name
@@ -404,18 +463,16 @@ class Overlay(
         // An error is shown whole: it is what the user reads out when a task did not start.
         b.caption.maxLines = if (state == State.Error) 8 else 3
         b.info.contentDescription = listOfNotNull("Freefall: ${b.title.text}", shownStep, caption, "Tap to give a task, hold to talk").joinToString(". ")
-        b.info.visibility = if (bubbleOn) View.VISIBLE else View.GONE
-        val stopWas = b.stop.visibility == View.VISIBLE
-        b.stop.visibility = if (claims > 0) View.VISIBLE else View.GONE
-        stopShowing = claims > 0
-        if (claims > 0) closeBox() // nothing of ours covers Stop
-        val s = shown[b.root]
-        if (!bubbleOn && claims == 0) {
-            if (s != null) { lastAt = Point(s.lp.x, s.lp.y + raised); raised = 0; hide(b.root) }
-            return
-        }
+        dropLook()
+        val stop = claims > 0
+        b.stop.visibility = if (stop) View.VISIBLE else View.GONE
+        stopShowing = stop
+        if (stop) closeBox() // nothing of ours covers Stop
         val d = display()
-        if (s == null) {
+        val s = shown[b.root]
+        if (!bubbleOn) {
+            if (s != null) { lastAt = Point(s.lp.x, s.lp.y); hide(b.root) }
+        } else if (s == null) {
             val at = lastAt
             size(b.root, params(0))
             try {
@@ -423,30 +480,70 @@ class Overlay(
             } catch (e: Exception) {
                 Log.w(TAG, "the bubble cannot be shown", e)
             }
-            return
+        } else {
+            // At the right edge it stays there as it grows or shrinks; its top stays where it is, under Stop.
+            // ponytail: near the bottom edge a taller label still pushes the bubble up, and its top goes under Stop
+            // (Stop's window came later and stays above it, whole). Cut the label there if that is ever in the way.
+            move(b.root, if (atRight(s)) d.width() else s.lp.x, s.lp.y)
         }
-        // At the right edge it stays there as it grows or shrinks.
-        val atRight = s.lp.x + s.lp.width + offset(s).x >= d.width() - 1
-        size(b.root, s.lp)
-        // Stop comes in above the bubble, and the window goes up by as much, so the bubble under it stays where
-        // it is; the window comes back down when Stop goes. At the top of the screen the bubble gives way instead.
-        // ponytail: a window first shown with Stop in it is not raised, so there the bubble goes up when Stop goes;
-        // and a drag that is on when Stop comes in carries on from the old top, so the bubble ends that much lower.
-        // Near the bottom edge a taller text still pushes the window up, and Stop with it: keep the window's top
-        // and cut the text instead if a finger ever misses Stop there.
-        // ponytail: Stop and the bubble share one window, so it moves and changes size when Stop comes or goes,
-        // and for some 50 ms the system still takes touches at its old place: a touch on the text can land on
-        // Stop (README, "Known limits"). Upgrade: Stop in a window of its own that never moves while it shows.
-        val y0 = s.lp.y
-        val stop = claims > 0
-        val y = if (stop == stopWas) y0 else if (stop) y0 - b.stop.measuredHeight - dp(Tuning.PAD_DP / 2) else y0 + raised
-        move(b.root, if (atRight) d.width() else s.lp.x, y)
-        if (stop != stopWas) raised = if (stop) y0 - s.lp.y else 0
+        if (!stop) hide(b.stop)
+        else if (shown[b.stop] == null) try { showStop() } catch (e: Exception) { Log.w(TAG, "Stop cannot be shown", e) }
+    }
+
+    private fun atRight(s: Shown) = s.lp.x + s.lp.width + offset(s).x >= display().width() - 1
+
+    /** Puts Stop up above the bubble, in its place from the first frame (it never fades or slides: rule 7). */
+    private fun showStop() {
+        val b = bubble
+        size(b.stop, params(0))
+        roomForStop()
+        stopAt().let { show(b.stop, it.x, it.y, FLAG_NOT_FOCUSABLE) }
+    }
+
+    /** A bubble too near the top for Stop above it goes down first: only then does Stop come, or move. */
+    private fun roomForStop() {
+        val s = shown[bubble.root] ?: return
+        val need = bubble.stop.measuredHeight + dp(Tuning.STOP_GAP_DP)
+        if (s.lp.y < need) move(bubble.root, if (atRight(s)) display().width() else s.lp.x, need)
+    }
+
+    /** Stop's place: right above the bubble, their right sides lined up; at the right edge, mid height, while the bubble is not up. */
+    private fun stopAt(): Point {
+        val d = display(); val st = bubble.stop
+        val s = shown[bubble.root] ?: return Point(d.width(), d.height() / 2 - st.measuredHeight / 2)
+        val y = s.lp.y - dp(Tuning.STOP_GAP_DP) - st.measuredHeight
+        return Point(if (atRight(s)) d.width() else s.lp.x + s.lp.width - st.measuredWidth, y)
     }
 
     /**
-     * Drags the bubble's window; a touch that does not move is a click, and one held still for
-     * [Tuning.HOLD_MS] talks (Phase 8): listening until it is let go.
+     * Phase 13: the drop's colour, glyph and ring (README, "Phase 13", the colour of each state). A ring turns only
+     * while a task runs: with Keep listening on, the ring stands still, and nothing moves without end.
+     */
+    private fun dropLook() {
+        val waiting = pill != null || question != null
+        fun soft(id: Int) = c(id) and 0x00FFFFFF or (0xD9 shl 24) // the colour at 0.85, as upstream's first stop
+        val stops = when {
+            hearing -> intArrayOf(soft(R.color.sky), c(R.color.sky), c(R.color.sky))
+            state == State.Error -> intArrayOf(soft(R.color.cutaway), c(R.color.cutaway), c(R.color.cutaway))
+            waiting || state == State.Paused -> intArrayOf(soft(R.color.hold), c(R.color.hold), c(R.color.holdDeep))
+            state == State.Done -> intArrayOf(soft(R.color.landed), c(R.color.landed), c(R.color.landed))
+            else -> intArrayOf(c(R.color.canopyHi), c(R.color.canopy), c(R.color.canopyDeep))
+        }
+        val glyph = when {
+            hearing -> DropView.Glyph.None
+            state == State.Error -> DropView.Glyph.Alert
+            waiting || state == State.Paused -> DropView.Glyph.Pause
+            state == State.Done -> DropView.Glyph.Check
+            else -> DropView.Glyph.None
+        }
+        val running = state == State.Thinking || state == State.Working
+        val ring = when { hearing -> c(R.color.sky); running && !waiting -> c(R.color.canopy); loopOpen -> c(R.color.sky); else -> null }
+        bubble.drop.show(stops, glyph, c(R.color.onCanopy), ring, spin = running && !waiting && !hearing)
+    }
+
+    /**
+     * Drags the bubble's window, and Stop's with it; a touch that does not move is a click, and one held still
+     * for [Tuning.HOLD_MS] talks (Phase 8): listening until it is let go.
      */
     private inner class Drag : View.OnTouchListener {
         private val slop = ViewConfiguration.get(service).scaledTouchSlop
@@ -464,7 +561,13 @@ class Overlay(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - x0; val dy = e.rawY - y0
                     if (!dragging && !long && dx * dx + dy * dy > slop * slop) { dragging = true; main.removeCallbacks(hold) }
-                    if (dragging) move(bubble.root, lx + dx.roundToInt(), ly + dy.roundToInt())
+                    if (dragging) {
+                        val st = shown[bubble.stop]
+                        // With Stop up, the bubble stays low enough for Stop to fit above it.
+                        val top = st?.let { it.lp.height + dp(Tuning.STOP_GAP_DP) } ?: 0
+                        move(bubble.root, lx + dx.roundToInt(), maxOf(ly + dy.roundToInt(), top))
+                        if (st != null) stopAt().let { move(bubble.stop, it.x, it.y) }
+                    }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(hold)
@@ -690,7 +793,7 @@ class Overlay(
         claims++
         if (failed || state == State.Done) { failed = false; state = State.Thinking; caption = null }
         render()
-        if (shown[bubble.root] == null) {
+        if (shown[bubble.stop] == null) {
             claims--
             render()
             return@withContext null
@@ -719,7 +822,7 @@ class Overlay(
 
     // ---- the task box -------------------------------------------------------------------------
 
-    internal class Box(val root: View, val text: EditText, val modes: Map<Mode, RadioButton>, val whole: RadioButton, val thisApp: RadioButton, val go: Button, val listen: android.widget.Switch?)
+    internal class Box(val root: View, val text: EditText, val modes: Map<Mode, CompoundButton>, val whole: CompoundButton, val thisApp: CompoundButton, val go: Button, val listen: CompoundButton?)
     /** main */
     internal var box: Box? = null; private set
 
@@ -731,63 +834,86 @@ class Overlay(
         val content = column()
         // On a turned display the box is taller than the screen: it scrolls.
         val root = Scroller { display().height() - insets().y }.apply { background = panel(); addView(content) }
-        val edit = EditText(service).apply {
+        val head = LinearLayout(look).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(DropView(look).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                show(intArrayOf(c(R.color.canopyHi), c(R.color.canopy), c(R.color.canopyDeep)), DropView.Glyph.None, 0, null, false)
+            }, LinearLayout.LayoutParams(dp(Tuning.PAD_DP * 2), dp(Tuning.PAD_DP * 2)))
+            addView(text(Tuning.TEXT_SP, bold = true).apply { text = "Freefall" },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP / 2) })
+        }
+        val edit = EditText(look).apply {
             hint = "What should Freefall do?"
             contentDescription = "Task"
-            setTextColor(Color.WHITE); setHintTextColor(Color.LTGRAY)
+            setTextColor(c(R.color.ink)); setHintTextColor(c(R.color.ink2))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
+            background = round(c(R.color.surfaceSunken), Tuning.FIELD_RADIUS_DP, c(R.color.hairlineStrong))
+            val p = dp(Tuning.PAD_DP); setPadding(p, p, p, p)
+            isSingleLine = true // before minHeight: it sets one line as the least height
             minHeight = dp(Tuning.TOUCH_DP)
             minWidth = dp(Tuning.BOX_DP)
-            isSingleLine = true
         }
-        fun radio(label: String) = RadioButton(service).apply {
-            text = label; setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
-            minHeight = dp(Tuning.TOUCH_DP); id = View.generateViewId()
+        /** A chip that says whether it is chosen (Material's filter chip, checkable). */
+        fun chip(label: String, said: String = label) = Chip(look).apply {
+            text = label; contentDescription = said; isCheckable = true; id = View.generateViewId()
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.SMALL_SP)
+            setEnsureMinTouchTargetSize(true)
         }
-        val modes = linkedMapOf(
-            Mode.DryRun to radio("Dry-run: shows the steps, does nothing"),
-            Mode.Guide to radio("Guide: points, does nothing"),
-            Mode.Background to radio("Background: acts inside this app"),
-            Mode.Drive to radio("Drive: touches the screen"),
+        fun chips(said: String, vararg all: Chip) = ChipGroup(look).apply {
+            contentDescription = said; isSingleSelection = true; isSelectionRequired = true
+            chipSpacingHorizontal = dp(Tuning.PAD_DP / 2); chipSpacingVertical = 0
+            all.forEach(::addView)
+        }
+        val lines = linkedMapOf(
+            Mode.DryRun to "Dry-run: shows the steps, does nothing",
+            Mode.Guide to "Guide: points, does nothing",
+            Mode.Background to "Background: acts inside this app",
+            Mode.Drive to "Drive: touches the screen",
         )
-        val modeGroup = RadioGroup(service).apply { contentDescription = "Mode"; modes.values.forEach(::addView) }
-        val whole = radio("Whole phone")
-        val thisApp = radio("This app")
-        val scopeGroup = RadioGroup(service).apply { contentDescription = "Scope"; addView(whole); addView(thisApp) }
+        val modes = lines.mapValues { (_, line) -> chip(line.substringBefore(':'), line) }
+        // The chosen mode's line, under the chips.
+        val modeLine = text(Tuning.SMALL_SP, colour = c(R.color.ink2)).apply { maxWidth = dp(Tuning.BOX_DP) }
+        val modeGroup = chips("Mode", *modes.values.toTypedArray())
+        val whole = chip("Whole phone")
+        val thisApp = chip("This app")
+        val scopeGroup = chips("Scope", whole, thisApp)
+        modes.forEach { (mode, chip) -> chip.setOnCheckedChangeListener { _, on -> if (on) modeLine.text = lines.getValue(mode) } }
         // Background acts only inside one app.
         modes.getValue(Mode.Background).setOnCheckedChangeListener { _, on ->
-            if (on) thisApp.isChecked = true
+            if (on) { thisApp.isChecked = true; modeLine.text = lines.getValue(Mode.Background) }
             whole.isEnabled = !on; whole.alpha = if (on) 0.4f else 1f
         }
         // Rule 1: Dry-run and Whole phone, unless the user picked otherwise here or in the app's settings.
         (if (settings.thisApp) thisApp else whole).isChecked = true
         modes.getValue(settings.mode).isChecked = true
         lateinit var b: Box
-        val go = button("Go", GO) { go(b) }.apply { contentDescription = "Give the task" }
+        val go = button("Go", filled = true) { go(b) }.apply { contentDescription = "Give the task" }
         // Phase 12: the quick "Keep listening" switch, once the user said yes to its text in the app.
-        val listen = if (!settings.listenAccepted) null else android.widget.Switch(service).apply {
-            text = "Keep listening"; setTextColor(Color.WHITE); setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
+        val listen = if (!settings.listenAccepted) null else MaterialSwitch(look).apply {
+            text = "Keep listening"; setTextColor(c(R.color.ink)); setTextSize(TypedValue.COMPLEX_UNIT_SP, Tuning.TEXT_SP)
             minHeight = dp(Tuning.TOUCH_DP); isChecked = settings.alwaysListen
             setOnCheckedChangeListener { _, on -> Settings(service).alwaysListen = on; keepListening() }
         }
         b = Box(root, edit, modes, whole, thisApp, go, listen)
-        val buttons = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(go)
-            addView(button("Close", GREY) { closeBox() }.apply { contentDescription = "Close the task box" },
-                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
+        val buttons = LinearLayout(look).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+            addView(button("Close", filled = false) { closeBox() }.apply { contentDescription = "Close the task box" })
+            addView(go, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
         }
         content.background = null
-        content.addView(edit)
+        content.addView(head)
+        content.addView(edit, spaced().apply { width = LinearLayout.LayoutParams.MATCH_PARENT; topMargin = dp(Tuning.PAD_DP) })
         content.addView(modeGroup, spaced())
+        content.addView(modeLine)
         content.addView(scopeGroup, spaced())
         listen?.let { content.addView(it, spaced()) }
-        content.addView(buttons, spaced())
+        content.addView(buttons, spaced().apply { width = LinearLayout.LayoutParams.MATCH_PARENT; topMargin = dp(Tuning.PAD_DP) })
         val d = display()
         try {
             // Focusable: it takes the keyboard while it is open, and only then.
             show(root, d.width(), d.height() / 8, 0, WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            fadeIn(root)
             session?.cancel() // the box is for typing: the loop's microphone closes (Phase 12)
             // Back closes the box. A window of a service gets Back only through this callback (README, "Device facts").
             root.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { closeBox() }
@@ -881,25 +1007,35 @@ class Overlay(
 
     private fun openPill(summary: String, countdownS: Double, answer: CompletableDeferred<Boolean>): Pill {
         check(!closed) { "the overlay is closed" }
-        val root = column()
-        val what = text(Tuning.TEXT_SP, bold = true).apply { text = summary; maxWidth = dp(Tuning.BOX_DP); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
-        val left = text(Tuning.SMALL_SP)
+        val root = column().apply { background = panel(Tuning.LABEL_RADIUS_DP) }
+        val what = text(Tuning.TEXT_SP, bold = true).apply { text = summary; maxWidth = dp(Tuning.BOX_DP - Tuning.RING_DP - Tuning.PAD_DP); accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        val left = text(Tuning.SMALL_SP, colour = c(R.color.ink2))
+        val ring = CountdownView(look, c(R.color.hairlineStrong), c(R.color.hold), c(R.color.ink), sp(Tuning.SMALL_SP))
         val shownAt = SystemClock.uptimeMillis()
-        val end = shownAt + (countdownS * 1000).toLong()
+        val total = (countdownS * 1000).toLong()
+        val end = shownAt + total
         // An Allow in the pill's first moment is not counted: it may be a touch meant for what was there before.
-        val allow = button("Allow", GO) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
+        val allow = button("Allow", filled = true) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
             .apply { contentDescription = "Allow: $summary" }
-        val cancel = button("Cancel", GREY) { answer.complete(false) }.apply { contentDescription = "Cancel: $summary" }
-        val row = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(allow)
-            addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
+        val cancel = button("Cancel", filled = false) { answer.complete(false) }.apply { contentDescription = "Cancel: $summary" }
+        val top = LinearLayout(look).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(ring, LinearLayout.LayoutParams(dp(Tuning.RING_DP), dp(Tuning.RING_DP)))
+            addView(LinearLayout(look).apply { orientation = LinearLayout.VERTICAL; addView(what); addView(left) },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
         }
-        root.addView(what); root.addView(left, spaced()); root.addView(row, spaced())
+        val row = LinearLayout(look).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+            addView(cancel)
+            addView(allow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
+        }
+        root.addView(top); root.addView(row, spaced().apply { width = LinearLayout.LayoutParams.MATCH_PARENT; topMargin = dp(Tuning.PAD_DP) })
         val tick = object : Runnable {
             override fun run() {
                 val ms = end - SystemClock.uptimeMillis()
-                left.text = "${ceil(ms / 1000.0).toInt().coerceAtLeast(0)} s to answer"
+                val s = ceil(ms / 1000.0).toInt().coerceAtLeast(0)
+                left.text = "$s s to answer"
+                ring.show(if (total > 0) ms.toFloat() / total else 0f, s) // the same end, the same count
                 if (ms <= 0) answer.complete(false) else main.postDelayed(this, Tuning.COUNTDOWN_TICK_MS)
             }
         }
@@ -912,27 +1048,34 @@ class Overlay(
             main.removeCallbacks(tick)
             throw e
         }
+        fadeIn(root)
         pill = p
+        dropLook()
         return p
     }
 
     /**
-     * Where the pill goes: top, or bottom when the bubble is at the top, so the pill never covers Stop. In screen
-     * pixels: a new window can land lower than asked (README, "Device facts"), which the top place allows for.
+     * Where the pill goes: top, or bottom when the bubble or Stop is at the top, so the pill never covers Stop. In
+     * screen pixels: a new window can land lower than asked (README, "Device facts"), which the top place allows for.
      */
     // ponytail: two places; a bubble in the middle of a low (turned) display can meet both. Place by free space if it grows.
     private fun pillAt(root: View): Point {
         val d = display()
         val top = d.height() / 10
-        val bub = shown[bubble.root]?.rect
+        val bub = ours()
         val covers = bub != null && bub.top < top + root.measuredHeight + insets().y && bub.bottom > top
         return Point((d.width() - root.measuredWidth) / 2, if (covers) d.height() - top - root.measuredHeight else top)
     }
+
+    /** The bubble's and Stop's rectangles together, as far as they are up. */
+    private fun ours(): Rect? = listOfNotNull(shown[bubble.root]?.rect, shown[bubble.stop]?.rect)
+        .reduceOrNull { a, b -> Rect(a).apply { union(b) } }
 
     private fun closePill(p: Pill) {
         main.removeCallbacks(p.tick)
         hide(p.root)
         if (pill === p) pill = null
+        dropLook()
     }
 
     // ---- the consent question (rule 3, Phase 7) -----------------------------------------------
@@ -970,33 +1113,34 @@ class Overlay(
         check(!closed) { "the overlay is closed" }
         val root = column()
         val body = column(padded = false)
-        fun line(size: Float, bold: Boolean = false, words: String) = text(size, bold).apply { text = words; maxWidth = dp(Tuning.BOX_DP) }
-        body.addView(line(Tuning.TEXT_SP, true, "Allow Freefall to send your screen?"))
+        fun line(size: Float, bold: Boolean = false, words: String, colour: Int = c(R.color.ink)) = text(size, bold, colour).apply { text = words; maxWidth = dp(Tuning.BOX_DP) }
+        body.addView(line(Tuning.TEXT_SP + 2, true, "Allow Freefall to send your screen?"))
         val names = line(Tuning.TEXT_SP, words = if (all.isEmpty()) "To no company: this model runs on the phone."
             else all.joinToString("\n") { "• $it" + if (it in new) "  (new)" else "" })
-        body.addView(names, spaced())
-        body.addView(line(Tuning.SMALL_SP, words = "While a task runs, Freefall sends pictures of the screen and the text of apps to " +
+        body.addView(names, spaced().apply { topMargin = dp(Tuning.PAD_DP) })
+        body.addView(line(Tuning.SMALL_SP, colour = c(R.color.ink2), words = "While a task runs, Freefall sends pictures of the screen and the text of apps to " +
             (if (all.size == 1) "this company" else "these companies") + ", so that its model can choose the next step. " +
-            "Nothing is sent before you allow it. Password fields are blacked out."), spaced())
+            "Nothing is sent before you allow it. Password fields are blacked out."), spaced().apply { topMargin = dp(Tuning.PAD_DP) })
         // An Allow in the question's first moment is not counted, as on the pill: the question opens a moment
         // after the user's tap on Go, and a second tap landing here must not be the yes of rule 3.
         val shownAt = SystemClock.uptimeMillis()
-        val allow = button("Allow", GO) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
+        val allow = button("Allow", filled = true) { if (SystemClock.uptimeMillis() - shownAt >= Tuning.CONFIRM_SETTLE_MS) answer.complete(true) }
             .apply { contentDescription = "Allow sending the screen" }
-        val cancel = button("Cancel", GREY) { answer.complete(false) }.apply { contentDescription = "Do not send the screen" }
-        val row = LinearLayout(service).apply {
-            orientation = LinearLayout.HORIZONTAL
-            addView(allow)
-            addView(cancel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
+        val cancel = button("Cancel", filled = false) { answer.complete(false) }.apply { contentDescription = "Do not send the screen" }
+        val row = LinearLayout(look).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.END
+            addView(cancel)
+            addView(allow, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(Tuning.PAD_DP) })
         }
         // The words scroll when the room is low (a turned display); the buttons always show.
         // The row gets its own height outright and the scroller the weight, so when the window is short the
         // scroller shrinks; measured in turn, the row came after the words and was left 0 high.
         row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
         val rowH = row.measuredHeight
-        root.addView(Scroller { questionRoom().height() - rowH - dp(Tuning.PAD_DP) * 3 }.apply { addView(body) },
+        val gap = dp(Tuning.PAD_DP)
+        root.addView(Scroller { questionRoom().height() - rowH - gap - root.paddingTop - root.paddingBottom }.apply { addView(body) },
             LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(row, spaced().apply { height = rowH })
+        root.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, rowH).apply { topMargin = gap })
         val q = Question(root, names, allow, cancel)
         val room = questionRoom()
         size(root, params(0), room)
@@ -1004,19 +1148,21 @@ class Overlay(
         show(root, questionX(root, room), questionY(root, room), 0, room = room)
         session?.cancel() // answered by touch only (rule 13): the loop's microphone closes
         root.findOnBackInvokedDispatcher()?.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { answer.complete(false) }
+        fadeIn(root)
         question = q
+        dropLook()
         return q
     }
 
     /**
      * Where the question may go, in screen pixels: the largest part of the screen beside or above or
-     * below the bubble that is wide enough, so it never covers Stop.
+     * below the bubble and Stop that is wide enough, so it never covers Stop.
      * ponytail: placed when it opens and when the display turns; a bubble dragged under it meanwhile is covered.
      */
     private fun questionRoom(): Rect {
         val d = display(); val ins = insets(); val m = dp(Tuning.PAD_DP)
         val all = Rect(ins.x, ins.y, d.width(), d.height())
-        val bub = shown[bubble.root]?.rect ?: return all
+        val bub = ours() ?: return all
         val wide = minOf(dp(Tuning.BOX_DP) + 2 * m, all.width())
         return listOf(
             Rect(all.left, all.top, bub.left - m, all.bottom), Rect(bub.right + m, all.top, all.right, all.bottom),
@@ -1031,6 +1177,7 @@ class Overlay(
     private fun closeQuestion(q: Question) {
         hide(q.root)
         if (question === q) question = null
+        dropLook()
         wake.trySend(Unit)
     }
 
@@ -1206,14 +1353,14 @@ class Overlay(
     }
 
     /** The full-screen layer that draws the marks. It takes no touches and no focus. */
-    private inner class InkView(c: Context) : View(c) {
+    private inner class InkView(context: Context) : View(context) {
         private val marks = mutableListOf<Mark>()
         private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = dp(Tuning.INK_STROKE_DP).toFloat(); color = INK }
         private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = INK }
         private val soft = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = INK and 0x00FFFFFF or 0x55000000 }
         private val dashed = Paint(stroke).apply { pathEffect = DashPathEffect(floatArrayOf(dp(6).toFloat(), dp(4).toFloat()), 0f) }
-        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sp(Tuning.TEXT_SP); color = Color.WHITE }
-        private val labelBack = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = PANEL }
+        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sp(Tuning.TEXT_SP); color = c(R.color.ink) }
+        private val labelBack = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c(R.color.surface) }
 
         init { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
 
@@ -1275,10 +1422,8 @@ class Overlay(
             Heard.Other -> "Not said to Freefall: nothing happens."
             Heard.Drop -> "Nothing happens now."
         }
-        private const val PANEL = 0xEE202124.toInt()
-        private const val GO = 0xFF1A73E8.toInt()
-        private const val GREY = 0xFF5F6368.toInt()
-        private const val STOP = 0xFFD93025.toInt()
+        /** Stop's red, under white words (AppShellTest.everyTextColourKeepsItsContrast). */
+        internal const val STOP = 0xFFD93025.toInt()
         /** The marks' colour: far from the fixture's blue, cover pink and password yellow. */
         internal const val INK = 0xFF00C853.toInt()
     }

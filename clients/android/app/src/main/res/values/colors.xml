@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 13: upstream's palette (app/Sources/FreefallClient/UI/Theme.swift, Palette), light values.
+     The overlay windows always use the dark ones (values-night): Overlay.look(). -->
+<resources>
+    <color name="canopy">#FFFF6233</color>
+    <color name="canopyHi">#FFFF8F61</color>
+    <color name="canopyDeep">#FFE34A1C</color>
+    <color name="sky">#FF5E9BFF</color>
+    <color name="hold">#FFF2A600</color>
+    <color name="holdDeep">#FFD48A00</color>
+    <color name="cutaway">#FFE3365A</color>
+    <color name="landed">#FF1FA971</color>
+    <color name="ink">#FF15171C</color>
+    <color name="ink2">#FF5A606C</color>
+    <color name="ink3">#FF8C919C</color>
+    <color name="hairline">#1A15171C</color>
+    <color name="hairlineStrong">#2915171C</color>
+    <color name="surface">#FFFFFFFF</color>
+    <color name="surfaceSunken">#FFF2F3F5</color>
+    <color name="stratos">#FF0E1222</color>
+    <!-- Text on orange: white on canopy is about 3 to 1, so it is the light palette's ink in both modes. -->
+    <color name="onCanopy">#FF15171C</color>
+</resources>

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 13: the app's own theme, on Material 3, in the palette of colors.xml. The activity uses it, and the
+     overlay windows through a ContextThemeWrapper (Overlay.look). -->
+<resources>
+    <style name="Theme.Freefall" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/canopy</item>
+        <item name="colorOnPrimary">@color/onCanopy</item>
+        <item name="colorPrimaryContainer">@color/canopy</item>
+        <item name="colorOnPrimaryContainer">@color/onCanopy</item>
+        <item name="colorSecondary">@color/canopy</item>
+        <item name="colorOnSecondary">@color/onCanopy</item>
+        <item name="colorSecondaryContainer">@color/canopy</item>
+        <item name="colorOnSecondaryContainer">@color/onCanopy</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorOnSurface">@color/ink</item>
+        <item name="colorOnSurfaceVariant">@color/ink2</item>
+        <item name="colorSurfaceContainerHighest">@color/surfaceSunken</item>
+        <item name="colorOutline">@color/ink3</item>
+        <item name="colorOutlineVariant">@color/hairlineStrong</item>
+        <item name="colorError">@color/cutaway</item>
+        <item name="android:colorBackground">@color/surfaceSunken</item>
+        <item name="android:windowBackground">@color/surfaceSunken</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/ink2</item>
+        <item name="android:textColorHint">@color/ink2</item>
+        <item name="chipStyle">@style/Widget.Material3.Chip.Filter</item>
+    </style>
+</resources>

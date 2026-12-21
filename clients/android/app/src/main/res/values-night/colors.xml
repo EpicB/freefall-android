@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 13: upstream's palette, dark values. -->
+<resources>
+    <color name="canopy">#FFFF7246</color>
+    <color name="canopyHi">#FFFF9C73</color>
+    <color name="canopyDeep">#FFF0582B</color>
+    <color name="sky">#FF7EAFFF</color>
+    <color name="hold">#FFFFBB2E</color>
+    <color name="holdDeep">#FFE8A010</color>
+    <color name="cutaway">#FFFF5577</color>
+    <color name="landed">#FF38C98B</color>
+    <color name="ink">#FFF3F4F7</color>
+    <color name="ink2">#FFA4A9B5</color>
+    <color name="ink3">#FF6D7380</color>
+    <color name="hairline">#17FFFFFF</color>
+    <color name="hairlineStrong">#29FFFFFF</color>
+    <color name="surface">#FF1D1F26</color>
+    <color name="surfaceSunken">#FF15171C</color>
+    <color name="stratos">#FF0E1222</color>
+    <color name="onCanopy">#FF15171C</color>
+</resources>

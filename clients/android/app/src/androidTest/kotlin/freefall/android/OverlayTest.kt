@@ -77,7 +77,7 @@ class OverlayTest {
     private fun pill() = waitFor("the pill", 10_000) {
         main { ov.pill }?.takeIf { p -> up(p.root) && onScreen(p.root).let { r -> s.windows.any { w -> Rect().also(w::getBoundsInScreen) == r } } }
     }
-    private fun stopShown() = main { ov.bubble.stop.visibility == View.VISIBLE && ov.bubble.root.isAttachedToWindow }
+    private fun stopShown() = main { ov.bubble.stop.visibility == View.VISIBLE && ov.bubble.stop.isAttachedToWindow }
 
     private fun default(): Target = Device.start(FIXTURE).let { Device.waitFixtureInFront(s) }
     private fun nodes(t: Target) = Device.treeOf(s, t)
@@ -391,7 +391,7 @@ class OverlayTest {
                 job.start()
                 runBlocking { job.join() }
                 assertTrue(job.isCancelled)
-                waitFor("Stop given back", 5_000) { main { !mine.bubble.root.isAttachedToWindow }.takeIf { it } }
+                waitFor("Stop given back", 5_000) { main { !mine.bubble.stop.isAttachedToWindow }.takeIf { it } }
             } finally {
                 runBlocking { s.shutdown() }
                 Device.onMain { s.overlay?.close(); s.overlay = Overlay(s).also { it.start() } }
@@ -715,7 +715,7 @@ class OverlayTest {
         assertNotNull(release)
         try {
             waitFor("Stop", 5_000) { stopShown().takeIf { it } }
-            check(ov.bubble.root)
+            check(ov.bubble.root, ov.bubble.stop)
             // Verify: the display's own screenshot does show it (left of the word, on the button's red).
             val shot = Device.automation.takeScreenshot()
             val stop = onScreen(ov.bubble.stop)

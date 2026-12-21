@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phase 13: Freefall's drop, docs/favicon.svg drawn as a vector (same path, gradient and highlight). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="64dp" android:height="64dp" android:viewportWidth="64" android:viewportHeight="64">
+    <path android:pathData="M6,4 L44,15 C55,18 62,28 62,38 C62,52 51,62 38,62 C27,62 18,55 15,45 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="64" android:endY="64">
+                <item android:offset="0" android:color="#FFFF9A6A" />
+                <item android:offset="0.55" android:color="#FFFF6A35" />
+                <item android:offset="1" android:color="#FFE8532B" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <group android:pivotX="33" android:pivotY="27" android:rotation="-40">
+        <path android:fillColor="#59FFFFFF" android:pathData="M24,27 a9,5.5 0 1,0 18,0 a9,5.5 0 1,0 -18,0 Z" />
+    </group>
+</vector>
