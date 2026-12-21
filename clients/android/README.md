@@ -216,6 +216,16 @@ device runs. The first column shortens `PLAN.md`'s wording.
   would package an empty or stale brain.
 - **Two upstream tests measure wall-clock time** and can fail on a busy machine; the brain-check
   script gives them a second try ("Upstream baseline").
+- **Effects that only draw are not followed** (*not checked*): the black mask over a password
+  field is drawn at the bounds its node reports. An effect that moves pixels and not the node,
+  such as the stretch of a list pulled past its end, could leave a strip of the field outside
+  the mask while it lasts ("Seeing (phase 4 …)" in "Device facts", where it says how a password
+  field is known).
+- **A progress bar is listed as a `slider`**: any node with a range is one (`Seeing.kt`,
+  `rangeInfo`), so the model may be offered a control that takes no action.
+- **A command whose `mode` this client does not know is dropped whole**: the message does not
+  decode (`Protocol.kt`; `Session.readLoop` skips it), nothing acts and no result goes back. The
+  protocol has the client's four modes today; it would take a later brain with a fifth.
 - The per-phase limits are listed in each phase's "Known limits": stored consent cannot be seen or
   withdrawn yet, a key or model is not checked until a task runs (phase 7); the pill's two places
   and the turned display (phase 6); a window that cannot be read stops every frame, and a task
@@ -1436,8 +1446,10 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
 - A password field is known by `isPassword` or by its input type. Not caught: a field with the
   "visible password" input type, which apps also give to ordinary fields; and a field without an
   input type (Compose, a web page) once the app shows its text. *Not checked*: web pages, whose
-  tree may lag their pixels by more than the wait; and the old view `Animation`s, which move
-  pixels without moving the node.
+  tree may lag their pixels by more than the wait; the old view `Animation`s, which move
+  pixels without moving the node; and other effects that only draw, such as the stretch of a
+  list pulled past its end (Android 12 and later), which would do the same: a strip of a
+  password field could then lie outside its black mask for as long as the effect lasts.
 - An app that takes longer than the wait (100 ms) to draw its next screen can show, for one frame,
   a field that its tree no longer has.
 - A password field that leaves its place and is back within one look (110 to 250 ms as a rule, at
