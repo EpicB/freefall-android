@@ -7,6 +7,11 @@
 </h1>
 
 <p align="center">
+  <b>This is an unofficial fork of <a href="https://github.com/walidboulanouar/freefall">Freefall</a> with a version for Android phones: <a href="#freefall-for-android">read about it below</a>.</b><br>
+  The rest of this page is the original project's own, about Mac, Windows and Linux.
+</p>
+
+<p align="center">
   <a href="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml"><img src="https://github.com/walidboulanouar/freefall/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
@@ -21,6 +26,56 @@
 </p>
 
 Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+
+## Freefall for Android
+
+<p align="center">
+  <img src="clients/android/screens.png" alt="Four screens from real runs on an Android emulator. Drive: Dark theme is switched on and the bubble says Done. Guide: a green frame around Wallpaper &amp; style. Dry-run: a dashed green circle on the Dark theme switch, labelled tap 970 1752. A risky step: a question about the Delete button with a countdown, Cancel and Allow." width="820">
+</p>
+
+Give your phone a task in words, typed in a floating bubble or spoken. A model from a company you choose looks at the screen, takes a step, looks again and goes on until the task is done. Freefall's own Python brain runs inside the app, so no computer is needed.
+
+**This is an early version (0.2), and it makes mistakes.** In 20 runs with a real model on the Android emulator it turned on dark mode, pointed at the right setting and deleted an alarm after asking. But only 1 of 9 tries to set an alarm ended cleanly: it often does not notice that it is finished, and does the job again. Watch it, and press Stop when the job is done. 0.1 was tried on one real phone, 0.2 not yet. Read the [known limits](clients/android/README.md#known-limits) first.
+
+| Mode | What it does |
+|---|---|
+| **Dry-run** (the default) | Marks where it would tap, and does nothing. The marks show with "Whole phone", the default |
+| **Guide** | Points at the right place and names it, and does nothing |
+| **Background** | Acts inside one app, without touching the screen |
+| **Drive** | Taps, swipes and types anywhere on the phone. Refused until you turn its switch on |
+
+### What it can see and do
+
+Freefall works through an Android accessibility service that you turn on yourself. Such a service can read the screen and act on it, and Android warns you about that when you switch it on. Take the warning seriously.
+
+- **It looks only while a task runs.** Pictures of the screen and the text on it go to the one provider you picked, with your own API key: OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek or Vercel AI Gateway. It asks before the first picture goes to a company. Each request costs you money at that provider.
+- **Password fields are blacked out.** Everything else on the screen is not, so do not give it a task over your bank app or anything private.
+- **Risky steps wait for you.** Before a step it judges risky, such as sending, deleting or paying, a question with a countdown asks for your tap. No answer means no, and your voice cannot approve a step. It can misjudge, so keep an eye on it.
+- **You can always stop it.** A red Stop stays on the screen while a task runs. Volume Down pressed twice does the same.
+- **Speech becomes text on the phone.** No audio is sent anywhere.
+- It asks for two permissions, internet and the microphone. There is no account, no server of ours and no telemetry.
+
+### Build it and install it
+
+There is no ready-made APK. You need a phone with Android 14 or newer with USB debugging on, the Android SDK (platform 36), a JDK 21 (the one inside Android Studio works) and [uv](https://docs.astral.sh/uv/). Built on Linux; macOS should work the same way but was not tried.
+
+```bash
+git clone https://github.com/EpicB/freefall-android && cd freefall-android
+uv venv --python 3.12 .venv                              # the build runs this Python
+cd clients/android
+echo "sdk.dir=$HOME/Android/Sdk" > local.properties      # where your Android SDK is
+export JAVA_HOME="/path/to/android-studio/jbr"           # or any other JDK 21
+./gradlew :app:assembleRelease                           # the first run downloads Gradle and the libraries
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+
+Then open Freefall and follow its "Set up" list: turn the service on, and save a key for your provider. Go to the home screen, tap the bubble, write a task and press **Go**. Start with Dry-run. The [Android README](clients/android/README.md) explains every setting.
+
+### How it was made
+
+The Android version was made with Claude Code, using Claude Fable 5.2. Fable 5.2 wrote the two plans ([PLAN.md](clients/android/PLAN.md) and [PLAN-v2.md](clients/android/PLAN-v2.md)), Claude Opus 5.5 agents wrote the code one phase at a time, and Fable 5.2 reviewed and corrected every phase. Each commit names its model.
+
+Freefall itself is by [Walid Boulanouar](https://github.com/walidboulanouar) and contributors, under the MIT license. They have nothing to do with the Android version, so please do not report its problems to them.
 
 ## Install
 

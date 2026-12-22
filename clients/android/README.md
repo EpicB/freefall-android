@@ -47,6 +47,10 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr
 Python wheels from PyPI and chaquo.com. The release APK is signed with this machine's debug key
 ("Where this machine differs from PLAN.md" says which file that is here).
 
+A bare Python 3.12 `.venv` is enough for the APK. `:core:test` also starts the real brain, so it
+needs the brain's packages in that `.venv`. In the repository's root:
+`uv pip install --python .venv/bin/python -e ".[dev]"`
+
 ## Install
 
 **Way 1, with a cable (the tested way).** Turn on USB debugging in the phone's developer options,
@@ -111,7 +115,8 @@ with a check mark when it is done. A tap on a line goes to its card below, where
   a task over Freefall's own screen: it is black and untouchable to the model, so the app refuses
   the task at once and says where to go ("The capture fix").
 - **The box.** Write the task, pick a mode and a scope, press **Go**.
-  - **Dry-run** (the default) marks where it would tap and does nothing.
+  - **Dry-run** (the default) marks where it would tap and does nothing. The marks show with
+    Whole phone; with This app there are none yet ("Known limits").
   - **Guide** points and talks (a labelled dot for about 6 s) and does nothing.
   - **Background** acts inside one app through accessibility actions, without touching the screen.
     It always uses the This app scope.
@@ -212,7 +217,7 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 | Part | Steps |
 |---|---|
 | Install | `freefall-v2.apk` over the app: settings and key are kept |
-| Exact scrolling (10) | In Drive: "set an alarm for 5 am". Pick Drive once in the task box, then hold the bubble and speak a task: it runs in Drive. If something fails: open Freefall, "Last task", Copy, and paste it where you report it |
+| Exact scrolling (10) | In Drive: "set an alarm for 5 am" (it mostly went wrong on the emulator: "Known limits"). Pick Drive once in the task box, then hold the bubble and speak a task: it runs in Drive. If something fails: open Freefall, "Last task", Copy, and paste it where you report it |
 | Placing (11) | "Longest task" 15 minutes, open the game, in Drive: "play this game". Watch whether it picks a piece up, pauses, and lets go on the right cells. If not, copy "Last task" |
 | Keep listening (12) | The eight steps under "By the user, on their phone" in the phase 12 section |
 | The look (13) | The steps under "By the user, on their phone" in the phase 13 section |
@@ -592,6 +597,24 @@ release run above. The first column shortens `PLAN.md`'s wording.
 
 ## Known limits
 
+The first four were seen in 20 runs of version 0.2 with a real model (DeepSeek) on the emulator, on
+22 Dec 2026. Dark mode from the home screen, Guide, the Dry-run marks, the question before a delete
+and Stop worked in those runs.
+
+- **It often does not notice that it is finished**, and then does the job again or undoes it. "Set an
+  alarm for 5 am" ended cleanly in 1 of 9 runs. Given inside the Clock, 5:00 was set in 6 of 6 runs,
+  but five of them set it more than once or ended in an error. Do Not Disturb was turned on and then
+  off again. After a delete it once asked for "Undo" as well, got its Allow, and the alarm was back.
+  Watch it, and press Stop when the job is done.
+- **From the home screen the alarm failed in 3 of 3 runs.** With Whole phone the model gets the
+  picture only, without the list of buttons (`Seeing.kt`, `tree()`), and a window that is still
+  opening is black in it. It guesses where the dial and OK are, and taps beside them. For small
+  targets, open the app yourself and pick This app.
+- **It can scroll the wrong way without noticing.** The model may write a minus for "down", which
+  here means "towards the top". At the top of a list nothing moves and the answer is still `ok`: one
+  run went on like that for 203 s.
+- **Dry-run shows no marks with This app.** A step chosen from the button list is planned without a
+  mark (`Session.kt`, `planned("ax …")`).
 - **Signing.** The APK is signed with the building machine's debug key: another machine's build
   cannot update it, and it is not for giving to other people ("Decisions" and "Not in this plan"
   in `PLAN.md`; `app/build.gradle.kts`).
