@@ -32,6 +32,11 @@ object Device {
     val COVER_RECT = Rect(540, 1300, 540 + 480, 1300 + 700)
     private const val SERVICE = "freefall.android/freefall.android.FreefallService"
 
+    /** How a task's record starts: the app's name and version. */
+    val APP: String by lazy {
+        "Freefall " + InstrumentationRegistry.getInstrumentation().targetContext.run { packageManager.getPackageInfo(packageName, 0).versionName }
+    }
+
     val automation: UiAutomation by lazy {
         InstrumentationRegistry.getInstrumentation().getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
     }

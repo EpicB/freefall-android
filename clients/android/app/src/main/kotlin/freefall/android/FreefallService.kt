@@ -349,6 +349,7 @@ class FreefallService : AccessibilityService() {
                         false
                     }
                     if (ok) first.complete(Unit)
+                    ok
                 }
             }
             sent.await() // the quiet times count from the text, not from the wait for the first frame
@@ -468,19 +469,23 @@ class FreefallService : AccessibilityService() {
     /**
      * The capture trigger (Phase 5 runs it while a task is active): calls [capture] at once, again
      * after accessibility events, and at least every [Tuning.HEARTBEAT_MS], never two starts closer
-     * than [Tuning.CAPTURE_GAP_MS], until the calling coroutine is cancelled. One caller at a time:
+     * than [Tuning.CAPTURE_GAP_MS], until the calling coroutine is cancelled. [capture] says whether it
+     * gave a frame; after one that did not, the next comes as soon as the gap allows, at most
+     * [Tuning.MISSED_LOOKS] times in a row. One caller at a time:
      * a second concurrent call throws, so two loops can never send frames out of order.
      */
-    suspend fun runCaptures(capture: suspend () -> Unit): Nothing {
+    suspend fun runCaptures(capture: suspend () -> Boolean): Nothing {
         check(capturing.compareAndSet(false, true)) { "the capture trigger already runs" }
         try {
             var last = 0L
+            var missed = 0
             while (true) {
                 val wait = last + Tuning.CAPTURE_GAP_MS - now()
                 if (wait > 0) delay(wait)
                 changes.tryReceive() // an event seen before this start is covered by it
                 last = now()
-                capture()
+                missed = if (capture()) 0 else missed + 1
+                if (missed in 1..Tuning.MISSED_LOOKS) continue
                 val untilBeat = last + Tuning.HEARTBEAT_MS - now()
                 if (untilBeat > 0) withTimeoutOrNull(untilBeat) { changes.receive() }
             }

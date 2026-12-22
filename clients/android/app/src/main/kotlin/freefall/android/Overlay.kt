@@ -55,10 +55,12 @@ import freefall.core.Gesture
 import freefall.core.Heard
 import freefall.core.Hooks
 import freefall.core.Ink
+import freefall.core.Line
 import freefall.core.Mode
 import freefall.core.Recogniser
 import freefall.core.TaskUpdated
 import freefall.core.VoiceOff
+import freefall.core.parseLine
 import freefall.core.route
 import freefall.core.steered
 import java.util.Collections
@@ -118,6 +120,8 @@ class Overlay(
     var caption: String? = null; private set
     /** The last task failed: its error stays up until the next task starts. */
     private var failed = false
+    /** The task said something and has done nothing since: that is its answer. */
+    private var answered = false
 
     private val wm = service.getSystemService(WindowManager::class.java)
     private val main = Handler(Looper.getMainLooper())
@@ -481,8 +485,8 @@ class Overlay(
         val shownStep = step ?: if (state in IDLE) "Spoken tasks: ${Settings(service).mode.let { if (it == Mode.DryRun) "Dry-run" else it.name }}" else null
         b.step.text = shownStep.orEmpty(); b.step.visibility = if (shownStep.isNullOrEmpty()) View.GONE else View.VISIBLE
         b.caption.text = caption.orEmpty(); b.caption.visibility = if (caption.isNullOrEmpty()) View.GONE else View.VISIBLE
-        // An error is shown whole: it is what the user reads out when a task did not start.
-        b.caption.maxLines = if (state == State.Error) 8 else 3
+        // An error is shown whole: it is what the user reads out when a task did not start. So is what a task says at its end.
+        b.caption.maxLines = if (state == State.Error || state == State.Done) 8 else 3
         b.info.contentDescription = listOfNotNull("Freefall: ${b.title.text}", shownStep, caption, "Tap to give a task, hold to talk").joinToString(". ")
         dropLook()
         val stop = claims > 0
@@ -815,6 +819,7 @@ class Overlay(
     private suspend fun claimOnMain(): (() -> Unit)? = withContext(Dispatchers.Main) {
         if (closed) return@withContext null
         stopPressed = false // a new task: the last one's Stop is not this one's
+        answered = false
         claims++
         if (failed || state == State.Done) { failed = false; state = State.Thinking; caption = null }
         render()
@@ -1238,7 +1243,16 @@ class Overlay(
         render()
     }
 
-    override fun say(text: String) = ui {
+    override fun say(text: String) = ui { answered = true; tell(text) }
+
+    override fun ran(line: String, error: String?) = ui {
+        val l = runCatching { parseLine(line) }.getOrNull()
+        // These go with an answer: a mark on the screen, a note, the `done` line.
+        if (l?.isShow != true && (l !is Line.NoInput || l.verb == "inspect")) answered = false
+    }
+
+    /** Main thread. */
+    private fun tell(text: String) {
         caption = text
         render()
         // Phase 8: spoken too when the user turned it on, and never after Stop (rule 7).
@@ -1246,7 +1260,11 @@ class Overlay(
     }
 
     override fun task(update: TaskUpdated) = ui {
-        if (update.state == "done" && !failed) state = State.Done
+        if (update.state == "done" && !failed) {
+            state = State.Done
+            // The answer to a question often comes only here. After an answer it is a word about the task ("Told the user …").
+            if (!answered) update.closing?.let(::tell)
+        }
         render()
     }
 

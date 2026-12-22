@@ -358,7 +358,7 @@
     },
     "AXElements": {
       "x-events": ["ax.elements"], "x-direction": "client-to-brain", "x-swift": "AXElements",
-      "description": "Only from a client bound to one target app (pid plus start time).",
+      "description": "Only from a client bound to one target app (pid plus start time), or from an Android client that lists ax.elements in its capabilities: its tables hold only what its own frame shows.",
       "type": "object", "required": ["table", "frame_seq", "frame"], "additionalProperties": false,
       "properties": {
         "table": {"type": "string"},

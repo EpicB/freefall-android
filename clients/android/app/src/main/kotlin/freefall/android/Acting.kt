@@ -603,13 +603,14 @@ internal class Finger(
  */
 internal fun FreefallService.act(target: Target?, node: AxNode, action: AxAction, text: String?): String {
     awake(this)
-    val t = target ?: throw DeviceError("no_target_app")
     val n = node.handle as? AccessibilityNodeInfo ?: throw DeviceError("bad_command: not a node of this phone")
     if (!n.refresh()) throw DeviceError("stale_target")
-    if (n.packageName?.toString() != t.pkg) throw DeviceError("off_target_window: that element is not in the app this task is limited to")
+    // Whole phone (`target` null): any app but this one, whose elements are never listed either.
+    val pkg = n.packageName?.toString()
+    if (pkg == null || pkg == packageName || target != null && pkg != target.pkg) throw DeviceError("off_target_window: that element is outside what the model may touch")
     return when (action) {
         AxAction.Press -> {
-            val p = if (n.isClickable) n else pathTo(n)?.dropLast(1)?.lastOrNull { it.isClickable && it.packageName?.toString() == t.pkg }
+            val p = if (n.isClickable) n else pathTo(n)?.dropLast(1)?.lastOrNull { it.isClickable && it.packageName?.toString() == pkg }
                 ?: throw DeviceError("off_target_element: that element cannot be pressed")
             if (!p.isEnabled) throw DeviceError("element_disabled")
             click(p, AccessibilityNodeInfo.ACTION_CLICK)

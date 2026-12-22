@@ -8,9 +8,11 @@ pixels. The client re-reads the element before acting and refuses with
 `stale_target` when its role, name or frame changed since the table.
 
 Privacy: tables are accepted only from a client that limits capture and input
-to one target app; the client reads only that app's process. Elements whose
-centre is outside the frame are dropped here as well, so nothing the
-screenshot does not show reaches a model through the table.
+to one target app; the client reads only that app's process. An Android client
+may also send them for the whole phone: then they hold the windows its own
+screenshot shows. Elements whose centre is outside the frame are dropped here
+as well, so nothing the screenshot does not show reaches a model through the
+table.
 """
 
 from __future__ import annotations
@@ -102,6 +104,19 @@ class ElementTable:
 
     def fits(self, width: int, height: int) -> bool:
         return (self.width, self.height) == (width, height)
+
+    def same_places(self, other: ElementTable, near: int) -> bool:
+        """The same elements, names, values and states as `other`, none more
+        than `near` pixels from where it was."""
+
+        def what(el: dict) -> dict:
+            return {k: v for k, v in el.items() if k not in ("x", "y", "w", "h")}
+
+        a, b = list(self.elements.values()), list(other.elements.values())
+        return len(a) == len(b) and all(
+            what(p) == what(q) and abs(p["x"] - q["x"]) <= near and abs(p["y"] - q["y"]) <= near
+            for p, q in zip(a, b)
+        )
 
     def lines(self, space: str = "pixels", limit: int = MAX_ELEMENTS) -> list[str]:
         """Compact prompt lines: `#2 button "Search" @734,144`.

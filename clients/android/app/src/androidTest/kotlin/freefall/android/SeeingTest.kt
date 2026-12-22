@@ -120,6 +120,8 @@ class SeeingTest {
     private fun queryRect(nodes: List<AxNode>) = nodes.first { it.role == "field" && it.placeholder == "Search" }.rect.toRect()
     private fun List<Int>.toRect() = Rect(this[0], this[1], this[0] + this[2], this[1] + this[3])
 
+    private fun packageOf(n: AxNode) = (n.handle as android.view.accessibility.AccessibilityNodeInfo).packageName?.toString()
+
     private fun table(sc: Screen, f: Frame) = runBlocking { elementTable(sc.tree(), Mapping(f.region, f.width, f.height)).first }
 
     private fun overlay(r: Rect, color: Int): Rect {
@@ -174,6 +176,19 @@ class SeeingTest {
     }
 
     // ---- frames and the table -----------------------------------------------------------------
+
+    @Test fun theWholePhonesListLeavesOutWhatIsCovered() {
+        val app = win(1, 0, "t", display)
+        val other = win(2, 1, "x", Rect(0, 0, 1080, 300))
+        val own = win(3, 2, "freefall.android", Rect(0, 1000, 500, 1500))
+        val parts = uncovered(listOf(other, app, own), display, "freefall.android", listOf(Rect(600, 600, 700, 700)))
+            .associate { (w, part) -> w.id to part }
+        assertFalse("under another app's window", parts[1]!!.contains(10, 10))
+        assertFalse("under an own window", parts[1]!!.contains(10, 1200))
+        assertFalse("under an own widget", parts[1]!!.contains(650, 650))
+        assertTrue(parts[1]!!.contains(900, 900))
+        assertTrue("the window on top", parts[2]!!.contains(10, 10))
+    }
 
     @Test fun rule4_passwordFieldsAreMaskedAndNotListed() {
         val t = fixture("hidden_password", "revealed_password")
@@ -409,6 +424,11 @@ class SeeingTest {
                 c.count { !Device.black(it) && !Device.near(it, FIXTURE_COLOR) } > c.size / 2
             }
         }
+        // Its keys are in no list of controls.
+        val whole = Screen(s, null)
+        val listed = table(whole, grabFrame(whole)).map { packageOf(it.node) }
+        val keys = s.readWindows()!!.first { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.pkg
+        assertTrue("the app's controls and none of $keys: $listed", FIXTURE in listed && keys !in listed)
         // With one, a pressed key would spell the password out: no keyboard pixels, in either scope.
         val (t, kb) = keyboard()
         for (sc in listOf(Screen(s, null), Screen(s, t))) {
@@ -456,37 +476,59 @@ class SeeingTest {
         val f = runBlocking { sc.grab() }
         Log.i("FFTEST", "list changed during the look: ${if (f == null) "no frame" else "a frame"}, $shots picture(s) asked for")
         assertNotNull("the window opened during the first read", ov)
-        // The look that saw the list change gives no frame. Only if it also ran out of time is there a second
-        // look, and that one has the window in both of its reads: its frame is black where the window is.
-        if (shots == 1) assertNull("the window list changed during the look", f)
-        else if (f != null) assertTrue("the frame of a second look is black where the new window is", picture(f).allBlack(ov!!))
+        assertNull("the window list changed during the look", f)
         assertNotNull("and once it is still, frames come again", grabFrame(sc))
+    }
+
+    /**
+     * A window Android has no picture of yet, as while it opens, gives no frame for a moment; one that stays so is
+     * left black. A real model once planned on a dialog that was a black hole.
+     */
+    @Test fun aWindowThatIsNotReadyGetsAMomentBeforeItIsLeftBlack() {
+        fixture()
+        val id = windowOf(FIXTURE).id
+        var code: Int? = AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW
+        fun screen() = Screen(s, null, shootWindow = { w, ex, cb -> code.let { if (w == id && it != null) cb.onFailure(it) else s.takeScreenshotOfWindow(w, ex, cb) } })
+        val sc = screen()
+        waitFor("a look without the window's picture", 5_000) { runBlocking { assertNull(sc.grab()) }; sc.why?.takeIf { it.endsWith("has no picture yet") } }
+        val since = SystemClock.uptimeMillis()
+        val black = grabFrame(sc)
+        val waited = SystemClock.uptimeMillis() - since
+        assertEquals("black where the window is", 0, picture(black).count(FIXTURE_COLOR))
+        assertTrue("left black after $waited ms", waited in Tuning.OPENING_MS - 500..Tuning.OPENING_MS + 1_500)
+        code = null
+        assertTrue("shown once it has a picture", picture(grabFrame(sc)).count(FIXTURE_COLOR) > 10_000)
+        // It gets the same moment again when it closes. A protected window never has a picture: black at once.
+        code = AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR
+        waitFor("a look without the window's picture", 5_000) { runBlocking { assertNull(sc.grab()) }; sc.why?.takeIf { it.endsWith("has no picture yet") } }
+        code = AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+        val protected = screen()
+        grabFrame(protected)
+        assertNull(protected.why)
     }
 
     @Test fun aLostScreenshotAnswerIsAskedForAgain() {
         val t = fixture()
         // The platform loses the answer to a window screenshot now and then (README, "Device facts").
-        // Here the first request of each grab is never answered at all: that look runs out of time.
+        // Here the first request is never answered at all: that look runs out of time.
         var asked = 0
         val sc = Screen(s, t, shootWindow = { id, ex, cb -> if (asked++ > 0) s.takeScreenshotOfWindow(id, ex, cb) })
-        // Three goes: the platform can lose the second answer by itself.
-        val f = (1..3).firstNotNullOfOrNull { asked = 0; runBlocking { sc.grab() } }
-        assertNotNull("the second request gives the frame", f)
-        assertEquals(1, f!!.windows)
-        assertTrue(picture(f).count(FIXTURE_COLOR) > 10_000)
-        // Never answered: no frame, and no black one either. Two looks, each to the end of its time, then it gives up.
-        val deaf = Screen(s, t, shootWindow = { _, _, _ -> })
         val t0 = System.nanoTime()
-        runBlocking { assertNull("no answer: no frame", deaf.grab()) }
+        // No frame, and no black one either. Nor a second look: the session stamped this one's time before it began.
+        runBlocking { assertNull("no answer: no frame", sc.grab()) }
         val ms = (System.nanoTime() - t0) / 1_000_000
-        assertTrue("gave up after two looks: $ms ms", ms in 2 * Tuning.LOOK_MAX_MS..5_000)
+        assertEquals("looks in one grab", 1, asked)
+        assertTrue("gave up at the end of its time: $ms ms", ms in Tuning.LOOK_MAX_MS - Tuning.SETTLE_MS..5_000)
+        val f = grabFrame(sc)
+        assertEquals(1, f.windows)
+        assertTrue(picture(f).count(FIXTURE_COLOR) > 10_000)
     }
 
     @Test fun rule4_anUnreadableTreeGivesNoFrame() {
         val t = fixture()
         assertNotNull(grabFrame(Screen(s, null)))
         var failing = false
-        // Every tree read fails while `failing`: the status bar's too, a window Whole phone does not walk for elements.
+        // Every tree read fails while `failing`, the status bar's too.
         val walk: (android.view.accessibility.AccessibilityNodeInfo, String?, MutableList<Rect>) -> AxNode = { root, pkg, into ->
             if (failing) throw TreeUnreadable("test")
             readTree(root, pkg, into)
@@ -563,8 +605,8 @@ class SeeingTest {
         coverOverFixture()
         val cover = Device.waitFixtureInFront(s, COVER)
         val sc = Screen(s, cover)
-        // A window that has just opened can give a picture that cannot be placed yet: it stays black and is
-        // not counted (logged as "does not fit"). Wait for the frame that has it.
+        // A window that has just opened can give a picture that cannot be placed yet: no frame then, and after
+        // a second (Tuning.OPENING_MS) one where it is black and not counted. Wait for the frame that has it.
         val f = waitFor("the cover in a frame", 15_000) { runBlocking { sc.grab() }?.takeIf { it.windows == 1 } }
         val p = picture(f)
         assertEquals("no fixture pixels", 0, p.count(FIXTURE_COLOR))
@@ -606,6 +648,27 @@ class SeeingTest {
         waitFor("own activity listed", 20_000) { s.readWindows()?.firstOrNull { it.pkg == s.packageName && it.type == 1 } }
         assertTrue(s.frontTarget()?.pkg != s.packageName)
         runBlocking { assertNull("own activity alone: nothing to draw", Screen(s, Target(s.packageName, "Freefall")).grab()) }
+    }
+
+    /** Whole phone: the controls of every app but this one, where the frame shows them. */
+    @Test fun theWholePhonesListHasWhatItsFrameShows() {
+        fixture()
+        coverOverFixture()
+        val sc = Screen(s, null)
+        fun listed() = table(sc, grabFrame(sc)).map { packageOf(it.node) to it.node }
+        fun List<Pair<String?, AxNode>>.has(pkg: String, role: String) = any { (p, n) -> p == pkg && n.role == role }
+        val before = listed()
+        assertTrue("both apps' controls: $before", listOf(FIXTURE, COVER).all { before.has(it, "field") && before.has(it, "button") })
+        assertTrue("a password field is never listed", before.none { (_, n) -> n.secure || n.placeholder == "Password" })
+        // The status bar is in the picture only: Android 14 describes its icons with the titles of notifications.
+        val bar = s.readWindows()!!.first { it.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.bounds.top == 0 }.pkg
+        assertTrue("nothing of the status bar ($bar): $before", before.none { (p, _) -> p == bar })
+        val query = queryRect(fixtureNodes().first)
+        overlay(Rect(query.left, query.top - 136, query.right, query.bottom - 136), Color.GREEN)
+        val after = listed()
+        assertFalse("the field under an own window: $after", after.has(FIXTURE, "field"))
+        assertTrue("the button beside it", after.has(FIXTURE, "button"))
+        assertTrue("nothing of this app", after.none { (p, _) -> p == s.packageName })
     }
 
     @Test fun rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames() {
@@ -761,12 +824,12 @@ class SeeingTest {
     @Test fun triggerRunsAtOnceOnHeartbeatAndKeepsTheGap() = runBlocking {
         val starts = Collections.synchronizedList(mutableListOf<Long>())
         val t0 = System.nanoTime() / 1_000_000
-        val job = launch(Dispatchers.Default) { s.runCaptures { starts += System.nanoTime() / 1_000_000 } }
+        val job = launch(Dispatchers.Default) { s.runCaptures { starts.add(System.nanoTime() / 1_000_000) } }
         // Events during the run: the fixture starts.
         Device.start(FIXTURE)
         delay(3_000)
         // A second caller fails at once (the timeout only keeps a broken check from hanging the suite).
-        val second = runCatching { kotlinx.coroutines.withTimeout(2_000) { s.runCaptures { } } }.exceptionOrNull()
+        val second = runCatching { kotlinx.coroutines.withTimeout(2_000) { s.runCaptures { true } } }.exceptionOrNull()
         assertTrue("second caller: $second", second is IllegalStateException && second !is kotlinx.coroutines.CancellationException)
         val stopped = System.nanoTime() / 1_000_000
         job.cancelAndJoin()
@@ -780,9 +843,21 @@ class SeeingTest {
         assertTrue("at least once a second: $gaps", gaps.all { it <= Tuning.HEARTBEAT_MS + 300 })
         assertTrue("still beating at the end: ${stopped - starts.last()} ms", stopped - starts.last() <= Tuning.HEARTBEAT_MS + 300)
         // The loop can be run again once the first caller is gone.
-        val again = launch(Dispatchers.Default) { s.runCaptures { } }
+        val again = launch(Dispatchers.Default) { s.runCaptures { true } }
         delay(200)
         again.cancelAndJoin()
+    }
+
+    /** After a look without a frame the next comes as soon as the gap allows, but not for ever. */
+    @Test fun theTriggerLooksAgainSoonAfterALookWithoutAFrame() = runBlocking {
+        val starts = Collections.synchronizedList(mutableListOf<Long>())
+        val job = launch(Dispatchers.Default) { s.runCaptures { starts.add(System.nanoTime() / 1_000_000); false } }
+        delay(Tuning.MISSED_LOOKS * Tuning.CAPTURE_GAP_MS + 3 * Tuning.HEARTBEAT_MS)
+        job.cancelAndJoin()
+        val gaps = starts.zipWithNext { a, b -> b - a }
+        assertTrue("soon: $gaps", gaps.take(Tuning.MISSED_LOOKS).all { it <= Tuning.CAPTURE_GAP_MS + 150 })
+        // The home screen is still: from here on only the heartbeat, or an event of some other window.
+        assertTrue("not for ever: $gaps", gaps.drop(Tuning.MISSED_LOOKS).any { it > 2 * Tuning.CAPTURE_GAP_MS })
     }
 
     /** Timings for the README (logged as FFTEST); asserts only that frames come. */
@@ -800,7 +875,7 @@ class SeeingTest {
             }
             Log.i("FFTEST", "$what: ${Device.treeOf(s, t).size} nodes")
         }
-        time("fixture", fixture(), 3)
+        time("fixture", fixture(), 2) // a lost answer costs a frame
         // A real app, for what a larger tree costs (it is read twice per frame). Its screen may still be loading.
         Device.shell("am start -W -a android.settings.SETTINGS")
         val settings = waitFor("Settings in front", 20_000) { s.frontTarget()?.takeIf { it.pkg == "com.android.settings" } }

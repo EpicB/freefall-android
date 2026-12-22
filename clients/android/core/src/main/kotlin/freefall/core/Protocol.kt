@@ -11,17 +11,19 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** The client name sent in `session.create`. */
-const val CLIENT_NAME = "freefall-android/0.2"
+const val CLIENT_NAME = "freefall-android/0.3"
 const val PLATFORM = "android"
 
 // Protocol v1 (protocol/freefall-protocol.v1.json), the parts this client speaks.
@@ -29,8 +31,9 @@ const val ENDPOINT_PATH = "/v1/session"
 const val MEDIA_HEADER_BYTES = 13
 const val MEDIA_SCREEN_FRAME = 1
 const val MAX_ELEMENTS = 150
-const val KEEP_FRAMES = 16
-const val KEEP_TABLES = 8
+/** Enough for a slow model, then a question the user takes 10 s to answer: up to 2.5 frames and tables come each second. */
+const val KEEP_FRAMES = 128
+const val KEEP_TABLES = 64
 const val CONFIRM_MAX_WAIT_MS = 10_000L
 const val OWNER_APP_ROLE = "freefall owner app\n"
 const val OWNER_BRAIN_ROLE = "freefall owner brain\n"
@@ -199,8 +202,21 @@ data class InkDraw(val shape: String, val params: JsonObject, val color: String?
 
 /** `task_id` is an integer or a string on the wire; kept as its text. */
 @Serializable
-data class TaskUpdated(@SerialName("task_id") val taskIdRaw: JsonElement, val state: String, val title: String) {
+data class TaskUpdated(
+    @SerialName("task_id") val taskIdRaw: JsonElement,
+    val state: String,
+    val title: String,
+    /** A list of texts or one text. */
+    val notes: JsonElement? = null,
+) {
     val taskId: String get() = taskIdRaw.jsonPrimitive.content
+
+    /**
+     * What a finished task has to say, such as the answer to a question: its last note, the text of the model's `done`
+     * line. Null where the brain wrote the note for itself.
+     */
+    val closing: String? get() = ((if (notes is JsonArray) notes.lastOrNull() else notes) as? JsonPrimitive)?.contentOrNull
+        ?.takeIf { state == "done" && it != "done" && it != "answered" && !it.startsWith("instant: ") && !it.startsWith("verified complete by ") }
 }
 
 @Serializable data class AxQuery(@SerialName("query_id") val queryId: String)

@@ -364,7 +364,8 @@ class VoiceTest {
     /** Picks a mode and scope in the box and presses Go with a task. */
     private fun pick(mode: Mode, thisApp: Boolean, task: String = "search for Jev") {
         Device.onMain { ov.openBox() }
-        val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { up(it.root) } }
+        // With the focus: a new window shows some 100 ms after its first draw, and a tap before that goes to the app under it.
+        val box = waitFor("the box", 5_000) { main { ov.box }?.takeIf { main { it.root.hasWindowFocus() } } }
         Device.onMain {
             box.modes.getValue(mode).isChecked = true
             (if (thisApp) box.thisApp else box.whole).isChecked = true
@@ -411,7 +412,7 @@ class VoiceTest {
     private fun ranInDrive(task: String, ending: String = "Ended: error dry_run_only") {
         val rec = waitFor("the task over", 30_000) { s.lastTask?.text()?.takeIf { "Ended:" in it } }
         Log.i("VoiceTest", "verify: a remembered Drive task: ${rec.lines().first()}; ${rec.lines().last()}")
-        assertTrue(rec, rec.startsWith("Freefall 0.2, drive, This app\nRequest: $task\n") && ending in rec)
+        assertTrue(rec, rec.startsWith("${Device.APP}, drive, This app\nRequest: $task\n") && ending in rec)
     }
 
     /** Rule 3: a spoken task asks the same consent question before any frame; a no sends nothing. */
@@ -684,7 +685,7 @@ class VoiceTest {
         s.brainConfig = brainConfig("fake:demo")
         keepListening(Ear("search for Jev", "Freefall!", endMs = 600))
         val rec = waitFor("the task", 30_000) { s.lastTask?.text() }
-        assertTrue(rec, rec.startsWith("Freefall 0.2, dry-run, Whole phone\nRequest: search for Jev\n"))
+        assertTrue(rec, rec.startsWith("${Device.APP}, dry-run, Whole phone\nRequest: search for Jev\n"))
         waitFor("remembered", 30_000) { s.memory.all().takeIf { it == listOf("search for Jev") } }
     }
 
@@ -721,7 +722,7 @@ class VoiceTest {
         Settings(ctx).mode = Mode.DryRun // the steer keeps the running task's mode
         hold(1_000)
         val rec = waitFor("the steer's task", 30_000) { s.lastTask?.text()?.takeIf { "The user added" in it } }
-        assertTrue(rec, rec.startsWith("Freefall 0.2, background, This app\nRequest: search for Jev\nThe user added while this was running:\nmake it Jo instead\n"))
+        assertTrue(rec, rec.startsWith("${Device.APP}, background, This app\nRequest: search for Jev\nThe user added while this was running:\nmake it Jo instead\n"))
         assertTrue("no stop before the steer: ${seen.labels}", "Paused" in seen.labels)
         assertEquals(listOf("search for Jev", "make it Jo instead"), waitFor("remembered", 10_000) { s.memory.all().takeIf { it.size == 2 } })
     }

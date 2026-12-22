@@ -52,6 +52,18 @@ class WireTest {
         assertIs<BrainEvent.Said>(e)
         assertEquals(null, BrainEvent.parse("""{"type":"clock.report","id":"1","session":"s","ts":0,"data":{}}"""))
     }
+
+    /** The answer to a question is only in the finished task's last note. "done" and "instant: …" are the brain's own words for no answer. */
+    @Test
+    fun aFinishedTaskHasItsClosingLine() {
+        fun closing(state: String, notes: String) =
+            assertIs<BrainEvent.Task>(BrainEvent.parse("""{"type":"task.updated","data":{"task_id":3,"state":"$state","title":"t"$notes}}""")).v.closing
+        assertEquals("1.59 GB is free", closing("done", ""","notes":["on my way","1.59 GB is free"]"""))
+        assertEquals("1.59 GB is free", closing("done", ""","notes":"1.59 GB is free""""))
+        for (n in listOf("", ""","notes":[]""", ""","notes":["done"]""", ""","notes":["answered"]""", ""","notes":["instant: press back"]""",
+            ""","notes":["verified complete by step_done (p=0.93) without another planner turn"]""")) assertEquals(null, closing("done", n), n)
+        for (state in listOf("active", "queued", "stopped")) assertEquals(null, closing(state, ""","notes":["half way"]"""), state)
+    }
 }
 
 class LinesTest {

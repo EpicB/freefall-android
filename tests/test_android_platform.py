@@ -160,7 +160,7 @@ def test_missing_key_names_no_terminal(monkeypatch):
 def test_android_prompt_says_how_wheels_move(space):
     p = system_prompt(space, platform="android")
     assert "nothing keeps rolling afterwards" in p
-    assert "the finger goes down at X Y" in p
+    assert "the finger starts there" in p
     # A scroll started at the screen's edge can be taken by Android's edge gestures.
     assert "X Y is the middle of the list, page or wheel to move" in p
     for want in (
@@ -183,7 +183,7 @@ def test_desktop_scroll_line_is_as_it_was(space, desktop):
     # Phase 10 reworded the scroll line for the phone only: a desktop scroll is a mouse wheel.
     p = system_prompt(space, platform=desktop)
     assert "scroll X Y DX DY          (DY > 0 scrolls down by about DY pixels)\n" in p
-    assert "the finger goes down" not in p
+    assert "the finger starts" not in p
     assert "the middle of the list, page or wheel" not in p
 
 
@@ -376,3 +376,303 @@ def test_the_brain_forgets_the_held_finger_when_the_client_lets_go(monkeypatch):
     assert s.held == set()
     brain = s.brain()
     assert brain._held_at is None and not brain.gate.mouse_held() and brain.executor.held.button is None
+
+
+# ---- Version 0.3: what runs with a real model got wrong ----
+
+CONTROLS = [
+    dict(n=1, role="text", title="5:00 AM", x=4, y=10, w=80, h=16),
+    dict(n=2, role="AXButton", title="Delete", x=90, y=10, w=30, h=16),
+]
+
+
+def _phone(monkeypatch, turns, answer, *, controls=True, risk=None, **create):
+    """A planner run (turns[i] on its i-th turn) with a fake phone in Drive that
+    captures the whole screen; `answer(line)` is the error of a line, None, or ""
+    for one that runs and gets no new picture; every question is answered yes. Returns what the planner read, the
+    lines sent, the gate's contexts, the questions, and the last task state."""
+    from test_background_recovery import planner
+    from test_gate_round3 import LOW
+    from test_let_go_where_pressed import _recv
+    from test_server import client, frame, send
+
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("FREEFALL_FAKE_ANSWERS", json.dumps({"risk": risk or LOW, "step_done": 0.5}))
+    seen, lines, gated, asked, states = [], [], [], [], []
+    planner(monkeypatch, turns, seen)
+    assess = WireGate.assess
+
+    def recorded(self, cmd, shot, context="", **kw):
+        gated.append(context)
+        return assess(self, cmd, shot, context, **kw)
+
+    monkeypatch.setattr(WireGate, "assess", recorded)
+    create = dict(mode="drive", platform="android", drive_consent=True, capabilities=["ax.elements"]) | create
+
+    async def go():
+        async with client(**create) as (ws, s):
+            s.cfg.provider = "openrouter:test/planner"  # a stand-in: a scripted planner runs in dry-run only
+            s.cfg.app_response_timeout_s = 0.3
+            if controls:
+                await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=CONTROLS)
+                await asyncio.sleep(0.05)
+            await send(ws, "input.text.append", text="Delete the 5 am alarm.")
+            async with asyncio.timeout(10):
+                while not states or states[-1] not in ("done", "stopped", "failed"):
+                    event = await _recv(ws, 0.1)
+                    if event and event["type"] == "task.updated":
+                        states.append(event["data"]["state"])
+                    if event and event["type"] == "confirm.request":
+                        asked.append(event["data"]["summary"])
+                        await send(ws, "confirm.reply", confirm_id=event["data"]["confirm_id"], approved=True)
+                    for c in event["data"]["cmds"] if event and event["type"] == "computer.commands" else []:
+                        lines.append(c["line"])
+                        error = answer(c["line"])
+                        if error is None and not c["line"].startswith("done"):
+                            await ws.send(frame(17 + len(lines), "red" if len(lines) % 2 else "white"))
+                        result = dict(cmd_id=c["cmd_id"], at=1, ok=not error) | ({"error": error} if error else {})
+                        await send(ws, "computer.command.results", results=[result])
+
+    asyncio.run(go())
+    return [context for _, context in seen], lines, gated, asked, states[-1]
+
+
+def test_a_phones_model_reads_back_what_it_pressed_by_name(monkeypatch):
+    # The numbers change every turn: "press #19 (ok)" alone made a real model set a finished alarm again.
+    turns = [["press #2"], ["click 40 60"], ['done "deleted"']]
+    read, lines, gated, asked, state = _phone(monkeypatch, turns, lambda line: None)
+    assert state == "done" and lines == ["press #2", "click 40 60", 'done "deleted"']
+    assert '#2 button "Delete"' in read[0]  # the whole phone, no target app
+    assert 'Confirmed commands: press #2 (button "Delete") (ok' in read[1]
+    # Only the press asked. The offline gate looks for risk words in what ran before, so a button's name there
+    # would have made the next tap ask too.
+    assert len(asked) == 1 and "Delete" in asked[0]
+    assert "Recent: press #2 (ok" in gated[1] and "button" not in gated[1]
+
+
+def test_a_desktops_model_reads_back_its_lines_as_before(monkeypatch):
+    create = dict(mode="background", platform="linux", target_app="FixtureApp")
+    read, *_ = _phone(monkeypatch, [["press #2"], ['done "deleted"']], lambda line: None, **create)
+    assert '#2 button "Delete"' in read[0] and "Confirmed commands: press #2 (ok" in read[1]
+
+
+@pytest.mark.parametrize(
+    "create, what",
+    [(dict(), ' (text "5:00 AM")'), (dict(mode="background", platform="linux", target_app="FixtureApp"), "")],
+)
+def test_a_phones_question_about_a_tap_by_position_names_what_it_lands_on(monkeypatch, create, what):
+    # A real run asked only "click 129 308 left".
+    turns = [["click 40 18"], ['done "ok"']]
+    _, lines, _, asked, _ = _phone(monkeypatch, turns, lambda line: None, risk=0.9 * 4, **create)
+    assert "click 40 18" in lines and asked == ["click 40 18" + what]
+
+
+@pytest.mark.parametrize("create", [dict(capabilities=[]), dict(platform="linux")])
+def test_controls_of_the_whole_screen_come_only_from_a_phone_that_announces_them(monkeypatch, create):
+    from test_server import client, send, until
+
+    as_brain_host(monkeypatch, "linux")
+
+    async def go():
+        async with client(**(dict(platform="android", capabilities=["ax.elements"]) | create)) as (ws, s):
+            await send(ws, "ax.elements", table="t1", frame_seq=17, frame=[128, 96], elements=CONTROLS)
+            assert await until(ws, "error")
+            assert s.elements.latest is None and s.brain().elements is None
+
+    asyncio.run(go())
+
+
+def test_a_refused_tap_on_a_phone_gets_two_more_tries_also_in_drive(monkeypatch):
+    refused = "off_target_window: that point is outside what the model may touch"
+    turns = [["click 1 1"], ["click 2 2"], ["click 3 3"], ['done "x"']]
+    read, lines, _, _, state = _phone(monkeypatch, turns, lambda line: refused)
+    assert lines == ["click 1 1", "click 2 2", "click 3 3"] and state == "stopped"
+    assert "click 1 1 was refused (off_target_window): that point is not on anything you may touch" in read[1]
+    # One that ran in between starts the count again.
+    turns = [["click 1 1"], ["click 9 9"], ["click 2 2"], ["click 3 3"], ['done "x"']]
+    _, lines, _, _, state = _phone(monkeypatch, turns, lambda line: refused if line[-1] in "123" else None)
+    assert lines[-1] == 'done "x"' and state == "done"
+
+
+@pytest.mark.parametrize("error", ["bad_command: that window is protected", "open_failed", "something new"])
+def test_any_other_refusal_still_ends_a_phones_task(monkeypatch, error):
+    _, lines, _, _, state = _phone(monkeypatch, [["click 1 1"], ['done "x"']], lambda line: error)
+    assert lines == ["click 1 1"] and state == "stopped"
+
+
+def test_a_no_and_other_platforms_get_no_second_try():
+    from freefall.server.dispatch import recoverable
+
+    assert recoverable(None, "drive", "android") is None  # the user's no carries no error
+    for platform in (None, "macos", "windows", "linux"):
+        assert recoverable("off_target_window", "drive", platform) is None
+        assert recoverable("off_target_window", "background", platform) is None
+    assert "on this phone" in recoverable('open_not_found: "Foo"', "drive", "android")
+
+
+def _settled(monkeypatch, line, *pictures, platform="android", before=CONTROLS, after=None, earlier=()):
+    """`_settle` after `line`, which the client posted at 10.0 on its clock.
+    pictures: (seconds from now, `captured`, changed) of those that come then.
+    before, after: the elements the turn saw, and those of the last picture.
+    earlier: the turn's actions before `line`.
+    Returns whether a `done` with that line is refused, and what the model is told."""
+    from freefall.elements import ElementStore, parse_table
+    from freefall.types import Frame
+    from test_brain import make
+
+    as_brain_host(monkeypatch, "linux")
+    table = parse_table(dict(table="t1", frame_seq=1, frame=[1280, 831], elements=before))
+    brain, *_ = make([], platform=platform, dry_run=False, app_response_timeout_s=0.4)
+    brain._last_dispatch_t = brain.clock.now()
+    brain._last_dispatch_client_t = brain._last_posted_client_t = 10.0
+    brain._last_mutating_cmd = parse_line(line, elements=table)
+    brain._turn_actions = [*earlier, line]
+    brain._changes_at_mutation, brain._seq_at_mutation = brain.ring.changes, brain.ring.seq
+    if after:
+        brain.table, brain.elements = table, ElementStore()
+        brain.elements.put(parse_table(dict(table="t2", frame_seq=99, frame=[1280, 831], elements=after)))
+
+    async def go():
+        for wait, captured, changed in pictures:
+            f = Frame(b"\xff\xd8later", 1280, 831, 0.0, changed=changed)
+            f.meta.update(captured=captured, meta_received=True)
+            asyncio.get_running_loop().call_later(wait, brain.ring.push, f)
+        return await brain._settle()
+
+    return asyncio.run(go()), " ".join(brain.feedback)
+
+
+def test_a_phones_next_turn_waits_for_a_picture_newer_than_the_step(monkeypatch):
+    # A look while a window opens gives no picture. The next one came later than the wait, and the model
+    # planned on the picture from before the press.
+    assert _settled(monkeypatch, "press #2", (0.6, 10.5, True)) == (False, "")
+    refused, told = _settled(monkeypatch, "press #2", (0.6, 10.5, False))
+    assert refused and told.startswith('No visible screen change after press #2 (button "Delete").')
+    for pictures in [(), [(0.1, 9.5, True)]]:  # none, or only one that was taken before the press
+        refused, told = _settled(monkeypatch, "press #2", *pictures)
+        assert refused and told.startswith('No screenshot newer than press #2 (button "Delete") has come yet')
+    # A look begun just before the press already showed what it did, and the next picture is the same.
+    assert _settled(monkeypatch, "press #2", (0.1, 9.9, True), (0.2, 10.5, False)) == (False, "")
+    # A desktop client's run is told what it always was.
+    refused, told = _settled(monkeypatch, "press #2", platform="linux")
+    assert refused and told.startswith("No visible screen change after press #2. Verify")
+
+
+def test_done_on_a_phone_waits_for_a_picture_that_can_show_it(monkeypatch):
+    turns = [["press #2", 'done "deleted"'], ['done "deleted"']]
+    read, lines, _, _, state = _phone(monkeypatch, turns, lambda line: "")
+    assert lines == ["press #2", 'done "deleted"', 'done "deleted"'] and state == "done"
+    # It is not told that its press did nothing: nobody knows, and a second press can undo the first.
+    assert "No screenshot newer than press #2" in read[1] and "did not take effect" not in read[1]
+
+
+def test_a_scroll_that_moved_nothing_is_said_on_a_phone(monkeypatch):
+    refused, told = _settled(monkeypatch, "scroll 540 400 0 -300", (0.1, 10.5, False))
+    assert refused and told.startswith("Nothing moved after scroll 540 400 0 -300.")
+    assert "DY > 0 shows what is further down" in told
+    assert _settled(monkeypatch, "scroll 540 400 0 -300", (0.1, 10.5, True)) == (False, "")
+    assert _settled(monkeypatch, "scroll 540 400 0 -300", (0.1, 10.5, False), platform="linux") == (False, "")
+
+
+def _row(y, h=60, **kw):
+    return dict(n=1, role="button", title="Modes", x=0, y=y, w=1280, h=h) | kw
+
+
+@pytest.mark.parametrize(
+    "before, after, told",
+    [
+        (_row(400), _row(396), True),  # the end of a list: its rows give way by a few pixels
+        (_row(400), _row(280), False),
+        (_row(400), _row(400, title="Sound"), False),  # another row, or a wheel's next value, at the same place
+        (_row(400, title=None), _row(400, title=None), False),  # any row of the list could be the one there now
+        (_row(100, 600), _row(100, 600), False),  # a map or a game: one large element whatever it shows
+    ],
+)
+def test_a_picture_that_changed_does_not_hide_that_a_scroll_moved_nothing(monkeypatch, before, after, told):
+    # A real model scrolled the wrong way twice at the top of a list, and nobody told it.
+    run = dict(before=[before], after=[after])
+    refused, said = _settled(monkeypatch, "scroll 640 420 0 -300", (0.1, 10.5, True), **run)
+    assert refused == told and said.startswith("Nothing moved after scroll 640 420 0 -300." if told else "") and bool(said) == told
+    assert _settled(monkeypatch, "scroll 640 420 0 -300", (0.1, 10.5, True), platform="linux", **run) == (False, "")
+    assert _settled(monkeypatch, "click 640 420", (0.1, 10.5, True), **run) == (False, "")
+
+
+def test_a_scroll_down_and_back_up_in_one_turn_is_not_said_to_have_moved_nothing(monkeypatch):
+    up, seen = "scroll 640 420 0 -300", dict(before=[_row(400)], after=[_row(400)])
+    assert _settled(monkeypatch, up, (0.1, 10.5, True), earlier=["scroll 640 420 0 300"], **seen) == (False, "")
+    assert _settled(monkeypatch, up, (0.1, 10.5, True), earlier=[up], **seen)[0]  # both at the top of the list
+
+
+def test_a_phones_model_is_asked_last_whether_it_is_done():
+    from freefall.brain.prompt import build_context
+    from freefall.types import Frame
+
+    p = system_prompt(platform="android")
+    assert "First compare the screenshot with the task. If it already shows what was asked for" in p
+    assert "Press Undo only when the task asks for it" in p
+    # "The content moves by DY" said the opposite, and a real model scrolled the wrong way.
+    assert "DY > 0 shows what is further down, DY < 0 what is further up" in p and "content moves" not in p
+
+    def last(confirmed, **kw):
+        parts = dict(task="x", frame=Frame(b"", 10, 10, 0.0), turn=2, max_turns=9, held="none", feedback=[])
+        return build_context(confirmed=confirmed, **parts, **kw).split("\n")[-2]
+
+    asked = 'If this screenshot already shows the result of the task, write only done "summary".'
+    assert last(["press #2 (ok)"], android=True) == asked
+    assert last([], android=True) != asked  # nothing ran yet
+    assert last(["press #2 (ok)"]) != asked  # a desktop
+    # Dry-run: the picture never changes, and its own line says when to stop. Guide only explains.
+    assert last(["x"], android=True, dry_run=True) != asked and last(["x"], android=True, guide=True) != asked
+
+
+def test_in_dry_run_a_phones_model_is_not_told_to_look_for_the_result(monkeypatch):
+    from test_brain import make
+
+    as_brain_host(monkeypatch, "linux")
+    brain, provider, *_ = make(['done "x"'], platform="android", dry_run=True)
+    asyncio.run(brain.run("Turn on dark mode"))
+    prompt, context = (m.content for m in provider.calls[0]["messages"])
+    assert "First compare" not in prompt and "Undo" not in prompt and "fresh screenshot" not in prompt
+    assert "How to work:\n- Start with the single most useful command immediately; speed matters.\n- To open" in prompt
+    assert "Mode: dry-run. Each command is only marked" in context and "none for a screen you cannot see" in context
+    for desktop in ("macos", "windows", "linux"):
+        assert system_prompt(platform=desktop, dry_run=True) == system_prompt(platform=desktop)
+
+
+def test_a_phones_dry_run_ends_when_it_goes_round(monkeypatch):
+    # A real model wrote these in turn for 21 turns, waiting for a screen that a Dry-run never shows. No turn
+    # was a copy of the one before it, so the guard against repeated actions let them all through.
+    from test_brain import make
+
+    as_brain_host(monkeypatch, "linux")
+    look = "inspect 0 0 100 100"
+    script = ["click 500 400", look, "click 500 840\n" + look, "click 500 400\n" + look, "click 500 840\n" + look]
+
+    def run(**cfg):
+        brain, provider, *_ = make(script, dry_run=True, max_turns=5, **cfg)
+        return asyncio.run(brain.run("Turn on dark mode")), len(provider.calls)
+
+    result, turns = run(platform="android")
+    assert (result.status, result.summary, turns) == ("done", "No more steps can be planned from this screen.", 4)
+    result, turns = run(platform="linux")  # as before
+    assert (result.status, turns) == ("max_turns", 5)
+
+
+def test_a_dry_run_counts_a_step_by_what_it_is_on_and_only_once_it_was_marked(monkeypatch):
+    from freefall.brain.loop import RunResult
+    from freefall.elements import parse_table
+    from test_brain import make
+
+    as_brain_host(monkeypatch, "linux")
+    brain, *_ = make([], platform="android", dry_run=True)
+
+    def over(row, refused=False):
+        brain._turn_actions, brain._refused_turn = [], refused
+        table = parse_table(dict(table="t", frame_seq=1, frame=[1280, 831], elements=[_row(400, title=row)]))
+        brain._repeats(parse_line("press #1", elements=table))
+        return brain._after_repeat(None, RunResult("running"))
+
+    assert not over("Modes", refused=True)  # the phone refused it (stale_target): no mark
+    assert not over("Modes")
+    assert not over("Display & touch")  # the user scrolled: number 1 is another row now
+    assert over("Modes")

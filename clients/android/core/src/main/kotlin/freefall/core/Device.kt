@@ -33,7 +33,10 @@ interface Capture {
 enum class AxAction { Press, Focus, Insert }
 
 interface Accessibility {
-    /** The bound target's nodes, rects in screen pixels. Throws when the tree cannot be read. */
+    /**
+     * The bound target's nodes, or without a target those the latest frame shows, rects in screen pixels.
+     * Throws when the tree cannot be read.
+     */
     suspend fun tree(): List<AxNode>
 
     /** Act on a node of the last [tree] (`text` for Insert). Returns `observed.via`: ax-press, ax-focus, ax-insert. */

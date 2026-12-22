@@ -39,11 +39,19 @@ data class AxNode(
     val handle: Any? = null,
 )
 
-/** Longest `dialog` text, in characters, and nodes read under a dialog for it. */
+/** Longest text put together from several nodes (a dialog's, a row's), in characters, and nodes read under a dialog for it. */
 const val DIALOG_LIMIT = 200
 private const val DIALOG_NODES = 80
 private val CONTROLS = setOf("button", "field", "link", "tab", "menuitem", "cell", "row", "checkbox", "radio", "combobox", "slider", "document", "terminal")
 private val CONTENT = setOf("text", "image")
+
+/** Controls that are often called only by the words in them: a list's rows, cards, Compose's buttons. */
+private val WORDED = CONTROLS - setOf("field", "combobox", "slider", "document", "terminal")
+
+/** Texts as one: spaces collapsed, repeats dropped, capped. */
+private fun joined(parts: List<String>, separator: String) =
+    parts.map { it.split(Regex("\\s+")).filter(String::isNotEmpty).joinToString(" ") }.filter { it.isNotEmpty() }.distinct()
+        .joinToString(separator).take(DIALOG_LIMIT)
 
 /** A dialog's title (else its label), then its text nodes: collapsed, repeats dropped, capped. */
 fun dialogText(d: AxNode): String {
@@ -58,9 +66,19 @@ fun dialogText(d: AxNode): String {
         if (n.role == "text") (n.title ?: n.value)?.let(parts::add)
         n.children.reversed().forEach(stack::addLast)
     }
-    val out = LinkedHashSet<String>()
-    parts.map { it.split(Regex("\\s+")).filter(String::isNotEmpty).joinToString(" ") }.filter { it.isNotEmpty() }.forEach(out::add)
-    return out.joinToString(" ").take(DIALOG_LIMIT)
+    return joined(parts, " ")
+}
+
+/** The words inside a row, as a screen reader says them: not those of another control in it, which is listed itself. */
+private fun wordsIn(row: AxNode): String {
+    val parts = mutableListOf<String>()
+    fun walk(n: AxNode) {
+        if (n.secure || !n.ofTarget || n.role in CONTROLS) return
+        if (n.role in CONTENT) (n.title ?: n.label ?: n.value)?.let(parts::add)
+        n.children.forEach { walk(it) }
+    }
+    row.children.forEach { walk(it) }
+    return joined(parts, ", ")
 }
 
 /** One listed element with the node it came from (for the re-check and the action). */
@@ -71,6 +89,10 @@ data class Listed(val element: AxElement, val node: AxNode)
  * ones, then text and images, each by (y, x); at most [MAX_ELEMENTS], `truncated` when more.
  * Other apps' nodes, password fields and their subtrees, and nodes whose centre is outside
  * the frame are dropped. Rects are converted to frame pixels through `m`.
+ *
+ * A row without a name of its own gets the words inside it as its title: from "button" alone the model took
+ * the row next to the right one, and the safety gate, which reads names, saw none. Not one that fills more
+ * than half of the frame: that is a page that can be tapped, and its words are other things' names.
  */
 fun elementTable(roots: List<AxNode>, m: Mapping): Pair<List<Listed>, Boolean> {
     data class Found(val group: Int, val rect: List<Int>, val node: AxNode, val dialog: String?)
@@ -93,9 +115,11 @@ fun elementTable(roots: List<AxNode>, m: Mapping): Pair<List<Listed>, Boolean> {
     found.sortWith(compareBy({ it.group }, { it.rect[1] }, { it.rect[0] }))
     val table = found.take(MAX_ELEMENTS).mapIndexed { i, f ->
         val n = f.node
+        val named = n.role !in WORDED || !n.title.isNullOrBlank() || !n.label.isNullOrBlank() || f.rect[3] * 2 > m.frameH
+        val words = if (named) "" else wordsIn(n)
         Listed(
             AxElement(
-                n = i + 1, role = n.role, title = n.title, label = n.label, placeholder = n.placeholder, id = n.id,
+                n = i + 1, role = n.role, title = words.ifEmpty { n.title }, label = n.label, placeholder = n.placeholder, id = n.id,
                 value = n.value, enabled = if (n.enabled) null else false, dialog = f.dialog,
                 x = f.rect[0], y = f.rect[1], w = f.rect[2], h = f.rect[3],
             ),

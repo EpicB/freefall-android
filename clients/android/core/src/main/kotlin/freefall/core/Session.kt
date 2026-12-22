@@ -43,6 +43,9 @@ class SessionRefused(message: String) : Exception(message)
 /** `hold mouse` and `release mouse` as Lines.kt names them; the only hold and release on Android. */
 private const val MOUSE = "mouse_left"
 
+/** An allowed step waits at most this long for a picture from after its question ([Session.confirm]): time for two slow looks. */
+internal const val AFTER_QUESTION_MS = 3_000L
+
 const val NOT_OURS = "brain not verified: it did not prove it is the brain this app started, so nothing was sent"
 
 /**
@@ -79,7 +82,7 @@ class Session(
     var stopped = false; private set
     private var seq = 0L
     private val frames = ArrayDeque<Pair<Long, Mapping>>()
-    private data class Table(val id: String, val listed: List<Listed>, val mapping: Mapping)
+    private data class Table(val id: String, val elements: List<AxElement>, val mapping: Mapping)
     private val tables = ArrayDeque<Table>()
     private var lastTable: Pair<List<AxElement>, Mapping>? = null
     private var tableSerial = 0
@@ -90,6 +93,8 @@ class Session(
     /** The remembered point (the last `move` or tap, in screen pixels): where `hold mouse` puts the finger down. */
     private var aim: Pair<Double, Double>? = null
     private val pendingConfirms = MutableStateFlow(0)
+    /** When the look of the last picture sent began ([now]). */
+    private val looked = MutableStateFlow(-1.0)
     /** Parent of the confirmation questions still up, so Stop can answer them all with no. */
     private var asking: Job = SupervisorJob(job)
 
@@ -112,7 +117,7 @@ class Session(
                 displays = listOf(Display(widthPt = cfg.widthPx, heightPt = cfg.heightPx)),
                 modes = listOf(Mode.DryRun, cfg.mode).distinct(), mode = cfg.mode,
                 inputBackend = if (cfg.mode.postsNothing) "dry-run" else input.name,
-                capabilities = listOfNotNull("ax.query", target?.let { "ax.elements" }),
+                capabilities = listOf("ax.query", "ax.elements"),
                 targetApp = target, capture = target?.let { "app" },
                 driveConsent = if (cfg.mode == Mode.Drive) cfg.driveConsent else null,
                 ownerNonce = nonce, ownerProof = Owner.proof(cfg.ownerToken, OWNER_APP_ROLE, nonce),
@@ -159,7 +164,7 @@ class Session(
     }
 
     /**
-     * Capture and send one frame, then the target's element table. Returns whether a frame
+     * Capture and send one frame, then its element table. Returns whether a frame
      * went out. Phase 4 calls it on screen changes and on a heartbeat while a task runs,
      * from one loop: two captures at once could send their frames out of order.
      */
@@ -171,13 +176,15 @@ class Session(
         val captured = now()
         val frame = capture.grab() ?: return@withContext false
         val m = Mapping(frame.region, frame.width, frame.height)
-        // No tree, no frame: a frame without its table could show what the table would have dropped.
-        val table = if (cfg.targetApp == null) null else try {
+        val table = try {
             elementTable(ax.tree(), m)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return@withContext false
+            // This app: no tree, no frame: a frame without its table could show what the table would have dropped.
+            // Whole phone has nothing to drop: the model then works from the picture alone.
+            if (cfg.targetApp != null) return@withContext false
+            null
         }
         // Stop or the end came while the screen was being read: this frame stays here.
         if (closed || stopped) return@withContext false
@@ -194,6 +201,7 @@ class Session(
         frames.addLast(s to m)
         while (frames.size > KEEP_FRAMES) frames.removeFirst()
         if (table != null) sendTable(s, m, table)
+        looked.value = captured
         true
     }
 
@@ -206,7 +214,7 @@ class Session(
             return
         }
         val id = "t${++tableSerial}"
-        tables.addLast(Table(id, built.first, m))
+        tables.addLast(Table(id, elements, m))
         while (tables.size > KEEP_TABLES) tables.removeFirst()
         lastTable = elements to m
         send("ax.elements", AxElements.serializer(), AxElements(id, s, size, elements, built.second.takeIf { it }))
@@ -295,13 +303,19 @@ class Session(
     /**
      * Rule 6: only an answer the user gave in time approves. No answer in time, a question
      * that cannot be shown, and Stop are all a no. The hook is told how long the user really has.
+     *
+     * A yes goes out behind the first picture looked at after the answer. The question's own window is a black hole
+     * in every picture taken while it was up, and the brain compares the spot of a tap with its newest picture: with
+     * that one it refused each allowed tap under the question as `stale_target`, and asked again without end.
      */
     private suspend fun confirm(r: ConfirmRequest) {
         pendingConfirms.value++
         var approved = false
         try {
             val waitMs = min((r.countdownS * 1000).toLong(), CONFIRM_MAX_WAIT_MS).coerceAtLeast(0)
-            approved = !stopped && (withTimeoutOrNull(waitMs) { yesOrNo { hooks.confirm(r.summary, waitMs / 1000.0) } } ?: false) && !stopped
+            val yes = !stopped && (withTimeoutOrNull(waitMs) { yesOrNo { hooks.confirm(r.summary, waitMs / 1000.0) } } ?: false)
+            if (yes) now().let { t -> withTimeoutOrNull(AFTER_QUESTION_MS) { looked.first { it >= t } } }
+            approved = yes && !stopped
         } finally {
             pendingConfirms.value--
             // Also when Stop cancelled the question: the brain gets its no at once.
@@ -478,11 +492,10 @@ class Session(
 
     /** `#N` lines: the element is read again and must match the table (session.rs `run_element`). */
     private suspend fun runElement(c: WireCommand, line: Line): JsonObject {
-        if (cfg.targetApp == null) fail("no_target_app")
         val r = c.element ?: fail("bad_command: element line without a table")
         val n = line.elementN!!
         if (n != r.n) fail("bad_command: element id differs from the table reference")
-        val listed = tables.firstOrNull { it.id == r.table }?.listed?.firstOrNull { it.element.n == n } ?: fail("stale_target")
+        val was = tables.firstOrNull { it.id == r.table }?.elements?.firstOrNull { it.n == n } ?: fail("stale_target")
         val m = frames.lastOrNull()?.second ?: fail("no_frame_mapping")
         // A screen that cannot be read again is like one that changed: the brain then looks again and does not end the task.
         val tree = try {
@@ -492,7 +505,7 @@ class Session(
         } catch (_: Exception) {
             fail("stale_target")
         }
-        val current = elementTable(tree, m).first.firstOrNull { sameElement(it.element, listed.element) } ?: fail("stale_target")
+        val current = elementTable(tree, m).first.firstOrNull { sameElement(it.element, was) } ?: fail("stale_target")
         val (action, text) = when (line) {
             is Line.PressElement -> AxAction.Press to null
             is Line.FocusElement -> AxAction.Focus to null
@@ -508,7 +521,11 @@ class Session(
                 current.element.label?.let { put("label", it) }
             })
         }
-        if (cfg.mode == Mode.DryRun) return planned("ax ${action.name.lowercase()} #$n", readBack)
+        if (cfg.mode == Mode.DryRun) {
+            val e = current.element
+            hooks.ink(Ink.Planned(Gesture.Tap(m.toScreenX(e.x + e.w / 2), m.toScreenY(e.y + e.h / 2))))
+            return planned("ax ${action.name.lowercase()} #$n", readBack)
+        }
         pendingConfirms.first { it == 0 }
         return via(ax.act(current.node, action, text), readBack)
     }
@@ -519,7 +536,7 @@ class Session(
             Line.Clear -> Ink.Clear
             is Line.PointElement -> {
                 val t = c.element?.let { r -> tables.firstOrNull { it.id == r.table } } ?: fail("stale_target")
-                val e = t.listed.firstOrNull { it.element.n == line.n }?.element ?: fail("stale_target")
+                val e = t.elements.firstOrNull { it.n == line.n } ?: fail("stale_target")
                 val m = t.mapping
                 Ink.Outline(listOf(m.toScreenX(e.x), m.toScreenY(e.y), e.w * m.region[2] / m.frameW, e.h * m.region[3] / m.frameH), line.label)
             }

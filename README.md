@@ -35,11 +35,11 @@ Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Lin
 
 Give your phone a task in words, typed in a floating bubble or spoken. A model from a company you choose looks at the screen, takes a step, looks again and goes on until the task is done. Freefall's own Python brain runs inside the app, so no computer is needed.
 
-**This is an early version (0.2), and it makes mistakes.** In 20 runs with a real model on the Android emulator it turned on dark mode, pointed at the right setting and deleted an alarm after asking. But only 1 of 9 tries to set an alarm ended cleanly: it often does not notice that it is finished, and does the job again. Watch it, and press Stop when the job is done. 0.1 was tried on one real phone, 0.2 not yet. Read the [known limits](clients/android/README.md#known-limits) first.
+**This is an early version, and it makes mistakes.** The Android app has its own version number, now 0.3. In 0.2 only 1 of 10 tries to set an alarm with a real model ended cleanly: it often did not notice that it was finished, and did the job again. In 0.3 it was 7 of 7, also from the home screen, where 0.2 never managed it ([what changed](clients/android/README.md#what-runs-with-a-real-model-changed-version-03)). Those are few runs of short tasks, with one model, on the Android emulator, and nothing but the model checks that a task is done. Watch it, and press Stop when the job is done. 0.1 was tried on one real phone, 0.2 and 0.3 not yet. Read the [known limits](clients/android/README.md#known-limits) first.
 
 | Mode | What it does |
 |---|---|
-| **Dry-run** (the default) | Marks where it would tap, and does nothing. The marks show with "Whole phone", the default |
+| **Dry-run** (the default) | Marks where it would tap on the screen you are on, says what would follow, and does nothing |
 | **Guide** | Points at the right place and names it, and does nothing |
 | **Background** | Acts inside one app, without touching the screen |
 | **Drive** | Taps, swipes and types anywhere on the phone. Refused until you turn its switch on |
@@ -73,7 +73,7 @@ Then open Freefall and follow its "Set up" list: turn the service on, and save a
 
 ### How it was made
 
-The Android version was made with Claude Code, using Claude Fable 5.2. Fable 5.2 wrote the two plans ([PLAN.md](clients/android/PLAN.md) and [PLAN-v2.md](clients/android/PLAN-v2.md)), Claude Opus 5.5 agents wrote the code one phase at a time, and Fable 5.2 reviewed and corrected every phase. Each commit names its model.
+The Android version was made with Claude Code, using Claude Fable 5.2. Fable 5.2 wrote the two plans ([PLAN.md](clients/android/PLAN.md) and [PLAN-v2.md](clients/android/PLAN-v2.md)), Claude Opus 5.5 agents wrote the code one phase at a time, and Fable 5.2 reviewed and corrected every phase. Version 0.3, the fixes after the runs with a real model, is by Claude Opus 5.6. Each commit names its model.
 
 Freefall itself is by [Walid Boulanouar](https://github.com/walidboulanouar) and contributors, under the MIT license. They have nothing to do with the Android version, so please do not report its problems to them.
 

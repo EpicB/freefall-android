@@ -24,6 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
+from ..capture.ring import shows_after
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -37,6 +38,7 @@ from ..commands import (
     coordinate_space,
     element_name,
     element_describe,
+    element_text,
     parse_line,
     quote,
 )
@@ -469,6 +471,8 @@ class Brain:
         self.ax_chain = ax_chain
         self.user_idle = user_idle
         self.confirmed: list[str] = []
+        self._named: dict[int, str] = {}  # Android: lines of `confirmed` as its model reads them back (_as_shown)
+        self._unseen = False  # Android: no screenshot newer than the last action came (_settle)
         self.feedback: list[str] = []
         self.transcript: list[str] = []
         self.hints: list[str] = []
@@ -521,6 +525,7 @@ class Brain:
         self._prev_actions: list[str] = []
         self._repeat_streak = 0
         self._refused_streak = 0  # turns in a row that ran nothing because every line was refused
+        self._planned: set[str] = set()  # every action line of a phone's Dry-run
         self.replans_skipped = 0  # stale-plan checks the element table answered without a frame upload
         # Areas (changed_rect) that changed on their own during this task, not
         # right after an action: a video, a ticker, an animated ad.
@@ -1098,7 +1103,7 @@ class Brain:
             # finalize counted a hold (or a release) that never reached the OS.
             self.gate.held.clear()
             self.gate.held.update(held)
-        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == cmd.as_written:
+        if cmd.verb in MUTATING and self._turn_actions and self._turn_actions[-1] == self._as_shown(cmd):
             self._turn_actions.pop()  # _repeats recorded a line that never ran
         if cmd.verb in draw.ALL_DRAW_VERBS:
             self.draw_budget.release(cmd)
@@ -1500,6 +1505,8 @@ class Brain:
         if verdict.action == "confirm":
             status += ", would ask user" if self.cfg.dry_run else ""
         self.confirmed.append(f"{cmd.as_written} ({status})")
+        if (shown := self._as_shown(cmd)) != cmd.as_written:
+            self._named[len(self.confirmed) - 1] = f"{shown} ({status})"
         self._report(cmd, res.events, verdict, timing)
         if cmd.verb == "note" and res.error is None:
             self.tasks.note_for(note_task_id, cmd.args["text"])
@@ -1520,9 +1527,22 @@ class Brain:
             self._not_run(cmd)
             if cmd.verb in draw.ALL_DRAW_VERBS:
                 self.draw_budget.release(cmd)  # not on screen: its kept slot is free
-            self.feedback.append(f"{cmd.as_written} failed: {res.error}")
+            self.feedback.append(f"{self._as_shown(cmd)} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
+
+    @property
+    def _android(self) -> bool:
+        return resolve_platform(self.cfg.platform) == "android"
+
+    def _as_shown(self, cmd: Command) -> str:
+        """The line as the model reads it back. On Android with what its element
+        number stood for: `press #19 (button "OK")`. The numbers change every
+        turn, and a model that read only "press #19 (ok)" set a finished alarm
+        again. Kept out of `confirmed`: the offline gate looks for risk words
+        there, and one button named Delete would make every later tap ask."""
+        what = element_text(cmd) if self._android else ""
+        return f"{cmd.as_written} ({what})" if what else cmd.as_written
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
@@ -1758,8 +1778,6 @@ class Brain:
                 f"Zooms from the previous turn use pixel bounds (left, top, right, bottom). {zooms}."
             )
         cursor_px = self._cursor_px(frame)
-        # Android sessions: scroll DX DY are on the grid like X Y (the prompt and the context say so).
-        android = resolve_platform(self.cfg.platform) == "android"
         a = self.tasks.get(self.note_task_id) if self.note_task_id is not None else self.tasks.active()
         parts = dict(
             task=self.task,
@@ -1767,7 +1785,7 @@ class Brain:
             turn=turn,
             max_turns=self.cfg.max_turns,
             held=self.executor.held.describe(),
-            confirmed=self.confirmed,
+            confirmed=[self._named.get(i, line) for i, line in enumerate(self.confirmed)],
             feedback=self.feedback,
             tasks_summary=self.tasks.summary(),
             notes=self.tasks.notes(a.id) if a and a.status != "done" else [],  # notes(None) includes every task
@@ -1780,7 +1798,7 @@ class Brain:
             elements_truncated=bool(table and table.truncated),
             guide=self.cfg.guide,
             app_notes=self.app_notes.for_app(self.notes_app()) if self.app_notes else None,
-            grid_amounts=android,
+            android=self._android,
         )
         context = build_context(**parts)
         # Private hints (the user's memory) and per-app notes reach the model but never the run log.
@@ -1800,6 +1818,7 @@ class Brain:
             app_client=self.cfg.app_client,
             draw=self.cfg.draw,
             draw_visible=self.cfg.draw_visible,
+            dry_run=self.cfg.dry_run,
         )
         messages = [Message("system", prompt), Message("user", context)]
         self.print(
@@ -1821,7 +1840,7 @@ class Brain:
             height=frame.height,
             space=self.space,
             elements=table if table else None,
-            grid_amounts=android,
+            grid_amounts=self._android,
         )
         queue: asyncio.Queue = asyncio.Queue()
         n_cmds = 0
@@ -2028,7 +2047,7 @@ class Brain:
         """Record an action line; True when it should not run: the last two
         turns ran these same actions and this turn is starting a third copy."""
         i = len(self._turn_actions)
-        self._turn_actions.append(cmd.as_written)
+        self._turn_actions.append(self._as_shown(cmd))
         return self._repeat_streak >= 1 and self._turn_actions == self._prev_actions[: i + 1]
 
     def _after_repeat(self, changes0: int | None, result: RunResult) -> bool:
@@ -2051,6 +2070,13 @@ class Brain:
                     return True
             return False  # a turn without actions (say, wait) neither repeats nor resets
         self._refused_streak = 0
+        if self._android and self.cfg.dry_run and not self._refused_turn:
+            # The screen never changes there: a turn without a new step has planned all it can from this one.
+            # A turn with a refused step does not count: nothing was marked for that one.
+            if self._planned.issuperset(acts):
+                result.status, result.summary = "done", "No more steps can be planned from this screen."
+                return True
+            self._planned.update(acts)
         # Counted, not timed: a changed frame pushed during the turn can carry
         # the same clock reading as the turn's start where the clock is coarse.
         moved = changes0 is not None and getattr(self.ring, "changes", changes0) > changes0
@@ -2128,8 +2154,8 @@ class Brain:
         this turn planned on: the same elements, names, values, places and
         states. The client reads the tree again after every frame it sends,
         so this costs a short wait (at most 200 ms), not an upload. False
-        whenever it cannot tell: no table this turn (full-screen sessions
-        send none), no read for this frame yet, a window that opened or
+        whenever it cannot tell: no table this turn (a full-screen session
+        sends one only on Android), no read for this frame yet, a window that opened or
         closed, or a frame of another size."""
         planned = self.table
         if planned is None or self.elements is None or base is None:
@@ -2164,7 +2190,8 @@ class Brain:
         """Wait (bounded) until the screen shows a reaction to our last action.
         True when a click or a Return since the last settle changed nothing on
         screen (public #624): the model is told, and a done written after it
-        is not taken as done.
+        is not taken as done. On Android also after a scroll that moved
+        nothing, and when no newer screenshot came at all.
 
         A client's frame can reach the brain before the action's
         acknowledgement; when the client says when it posted the input and
@@ -2175,23 +2202,81 @@ class Brain:
                 self._last_dispatch_t, self.cfg.app_response_timeout_s, client_t=self._last_dispatch_client_t
             )
             moved = self._moved_since_mutation(self._last_posted_client_t)
+            self._unseen = False
+            if changed is None and not moved and self._android:
+                newer = await self._newer_picture()
+                self._unseen = newer is None
+                # A look begun before the input can already show what it did, and the picture after it is then
+                # the same: "nothing changed" is said only when nothing did since the line was sent.
+                moved = newer is not None and self._moved_since_mutation(None)
+            if (changed is not None or moved) and await self._scrolled_nowhere():
+                changed, moved = None, False
             if changed is None and not moved and self._last_mutating_cmd is not None:
                 cmd = self._last_mutating_cmd
-                if cmd.verb == "press" and "return" in cmd.args.get("keys", []):
+                line = self._as_shown(cmd)
+                if self._unseen:
+                    no_change = True  # nothing shows that it is done
+                    self.feedback.append(
+                        f"No screenshot newer than {line} has come yet: the one you see may be from before it. "
+                        "Write only wait 1000, then judge the next one."
+                    )
+                elif cmd.verb in ("scroll", "drag") and self._android:
                     no_change = True
                     self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
+                        f"Nothing moved after {line}. Either that is the end of the list in that direction, or its "
+                        "start point is not on something that moves. For scroll, DY > 0 shows what is further down "
+                        "and DY < 0 what is further up."
+                    )
+                elif cmd.verb == "press" and "return" in cmd.args.get("keys", []):
+                    no_change = True
+                    self.feedback.append(
+                        f"No visible screen change after {line}. "
                         "In web browsers or background mode, Return may not submit the form: "
                         "try clicking the Search or Submit button or focusing the field first."
                     )
                 elif cmd.verb in ("click", "double", "el_press"):
                     no_change = True
                     self.feedback.append(
-                        f"No visible screen change after {cmd.as_written}. "
+                        f"No visible screen change after {line}. "
                         "Verify the target position or try a different control."
                     )
             self._last_mutating_cmd = None
         return no_change
+
+    async def _scrolled_nowhere(self) -> bool:
+        """On Android: our last action was a scroll, and all the elements are
+        where they were. At the end of a list the picture changes all the same:
+        its edge stretches, and the rows give way by a few pixels."""
+        cmd, before, frame = self._last_mutating_cmd, self.table, self.ring.newest()
+        if not self._android or cmd is None or cmd.verb != "scroll" or before is None or frame is None:
+            return False
+        if len(set(self._turn_actions)) != 1:
+            return False  # `before` is from the start of the turn: after a scroll down and one back up all is where it was
+        x, y, dx, dy = (cmd.args[k] for k in ("x", "y", "dx", "dy"))
+        # Only a named row or text under the finger can tell. A map, a game or a page drawn by the app itself is
+        # one large element, or none, and moves without the table knowing.
+        if not any(
+            element_name(el)
+            and el["h"] * 4 <= before.height
+            and el["x"] <= x < el["x"] + el["w"]
+            and el["y"] <= y < el["y"] + el["h"]
+            for el in before.elements.values()
+        ):
+            return False
+        now = await self.elements.wait_for(frame.seq, frame.width, frame.height)
+        near = min(before.height // 100, max(abs(dx), abs(dy)) // 4)
+        return now is not None and now.frame_seq >= frame.seq and now.same_places(before, near)
+
+    async def _newer_picture(self) -> Frame | None:
+        """The first screenshot taken after our last action, changed or not;
+        waits at most app_response_timeout_s more. A phone gives none while a
+        window opens or closes, and a turn that starts on the one before it
+        plans from an old screen."""
+        t, client_t = self._last_dispatch_t, self._last_dispatch_client_t
+        return await self.ring.wait_for(
+            lambda f: bool(f.meta.get("meta_received")) and shows_after(f, t, client_t),
+            self.cfg.app_response_timeout_s,
+        )
 
     async def screen_moved(self) -> bool | None:
         """After the last action line that ran: True when a changed frame
@@ -2525,11 +2610,12 @@ class Brain:
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
                     self._log("done_check", ok=False, reason="no visible change after the last action")
-                    self.feedback.append(
-                        "You wrote done, but your last action changed nothing on screen, so it did not take "
-                        "effect. If the task was already complete before it, reply with done alone; "
-                        "otherwise try another way."
-                    )
+                    if not self._unseen:  # then nobody knows whether it took effect, and _settle said so
+                        self.feedback.append(
+                            "You wrote done, but your last action changed nothing on screen, so it did not take "
+                            "effect. If the task was already complete before it, reply with done alone; "
+                            "otherwise try another way."
+                        )
                     if self._after_repeat(changes0, result):
                         break
                     if turn < self.cfg.max_turns:

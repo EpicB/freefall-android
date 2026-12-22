@@ -814,11 +814,10 @@ class AppShellTest {
         waitFor("task done", 30_000) { done.get().takeIf { it } }
         val text = waitFor("the record ended", 5_000) { s.lastTask?.text()?.takeIf { "Ended:" in it } }
         Log.i(TAG, "verify: the last task record has ${text.lines().size} lines")
-        assertTrue(text, text.startsWith("Freefall 0.2, background, This app"))
+        assertTrue(text, text.startsWith("${Device.APP}, background, This app"))
         assertTrue(text, "Request: $LAST_TASK" in text)
         assertTrue(text, "type #1 \"…\" (${LAST_TYPED.length} chars): ok" in text)
-        assertTrue(text, "press #2: ok" in text)
-        assertTrue(text, "Ended: the task done, after " in text)
+        assertTrue(text, "press #2: ok\ndone \"found\": ok\nEnded: the task done, after " in text)
         assertFalse("typed text in the record", LAST_TYPED in text)
         // Nowhere on disk, nowhere in the log: neither the request nor the typed text.
         runBlocking { s.shutdown() }

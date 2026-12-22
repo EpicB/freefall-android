@@ -106,9 +106,18 @@ answer "text"                             (a written answer card: full detail, \
 - When the user asks a question instead of giving a task, write the answer in full with answer "...", then done.
 """
 
+# How a phone's model takes its turns, and in Dry-run, where no screenshot ever shows what a step did.
+_ANDROID_START = """- First compare the screenshot with the task. If it already shows what was asked for (the alarm is in the list, the switch is on), write done "summary" and nothing else. If not, start with the single most useful command immediately; speed matters.
+- A confirmed command that says ok did happen. Do not write it again unless the task needs it twice, and do not undo it: a second press on a switch turns it back, and Undo takes back what the user wanted. Press Undo only when the task asks for it.
+- Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
+- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
+"""
+_ANDROID_DRY_START = "- Start with the single most useful command immediately; speed matters.\n"
+
 # A phone: touch instead of a mouse, no keyboard shortcuts, open "App" to
 # switch apps. Same grammar; the Android client gives each line its meaning.
-_ANDROID_PROMPT = """You are Freefall, an agent that operates an Android phone for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
+_ANDROID_PROMPT = (
+    """You are Freefall, an agent that operates an Android phone for the user by emitting short command lines. Each line is executed the moment you finish writing it, while you keep writing.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
 
@@ -120,7 +129,7 @@ drag X1 Y1 X2 Y2          (swipe or drag from the first point to the second)
 move X Y                  (aims at a point without touching the screen)
 hold mouse                (puts the finger down where you last aimed or tapped; it stays down into the next turn)
 release mouse             (lifts the finger where it is)
-scroll X Y DX DY          (X Y is the middle of the list, page or wheel to move; the finger goes down at X Y and the content moves by DY, and sideways by DX, in the same units as X Y; DY > 0 scrolls down; nothing keeps rolling afterwards)
+scroll X Y DX DY          (X Y is the middle of the list, page or wheel to move: the finger starts there. DY > 0 shows what is further down, DY < 0 what is further up: scroll 500 600 0 300 goes on down a list, scroll 500 600 0 -300 goes back up. DX > 0 shows what is further right. DX and DY are in the same units as X Y; nothing keeps rolling afterwards)
 type "text"               (types into the focused field; tap the field first; \\n for newline)
 press back | press home | press return | press delete   (the only keys: Back, Home, Enter, delete the previous character)
 open "Name"               (start an app or switch to it: open "Settings", open "Chrome")
@@ -133,10 +142,9 @@ task add "..." | task activate ID | task done ID
 done "summary"            (the whole task is complete)
 
 How to work:
-- Start with the single most useful command immediately; speed matters.
-- Emit only the next few commands you are confident about (at most 6), then stop. You will get a fresh screenshot showing the result.
-- End the turn after anything that changes the screen a lot (opening an app, loading a page, a dialog).
-- To open or switch to an app, write open "Name". press back goes back one screen, press home leaves the app.
+"""
+    + _ANDROID_START
+    + """- To open or switch to an app, write open "Name". press back goes back one screen, press home leaves the app.
 - To see more of a list or page, scroll or drag; the on-screen keyboard may cover the lower part of the screen.
 - Wheels and pickers (time, date, number): a scroll with DY equal to the distance between two neighbouring values moves the wheel one value towards the one below the middle; the same distance negative moves it one value towards the one above. Move at most 3 values per scroll, then look again. Tapping the neighbouring value also moves one step on most wheels. When the picker offers a keyboard or a number field, type the value instead. Before saving, read the chosen value, and AM/PM, in the screenshot.
 - Placing something exactly (a game piece, a slider, an item in a list): move to it, hold mouse, move to where it should go, and end the turn with the finger still down. In the next screenshot find the thing itself: many apps draw it above the finger, and games mark where it would land. If that is not the place, move again by the difference; when it is, release mouse. For a thing that must be pressed long before it moves, write wait 600 after hold mouse. Use drag for a quick swipe. While the finger is down, write only move, wait and release mouse.
@@ -148,6 +156,7 @@ How to work:
 - The task may be in any language. Follow it as meant, but always write the command words above in English exactly as listed.
 - When the task is complete, write done "summary". If you need the user, use say "...".
 """
+)
 
 _PROMPTS = {
     "macos": _TEMPLATE.format(
@@ -313,6 +322,7 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    dry_run: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
@@ -331,6 +341,8 @@ def system_prompt(
     the v1 Guide prompt and no drawing section.
     draw_visible: the drawings are in the screenshots (capability
     `draw.visible`): the prompt says which marks are the model's own.
+    dry_run: nothing runs, so a phone's model is not told to look for the
+    result of a step in the next screenshot.
     """
     platform = resolve_platform(platform)
     prompt = _guide_prompt(platform, draw) if guide else _platform_prompt(platform)
@@ -338,6 +350,8 @@ def system_prompt(
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
         )
+    if dry_run:
+        prompt = prompt.replace(_ANDROID_START, _ANDROID_DRY_START)  # the other prompts do not have it
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")
     if space == "norm1000":
@@ -373,9 +387,10 @@ def build_context(
     elements_truncated: bool = False,
     guide: bool = False,
     app_notes: tuple[str, list[str]] | None = None,
-    grid_amounts: bool = False,
+    android: bool = False,
 ) -> str:
-    """grid_amounts: scroll DX DY are on the grid too (Android sessions; see LineParser)."""
+    """android: scroll DX DY are on the grid too (see LineParser), and the last
+    thing the model reads is to check whether the task is done."""
     d = frame.display
     grid = space == "norm1000"
     lines = [f"{'User asks' if guide else 'Task'}: {task}"]
@@ -401,7 +416,7 @@ def build_context(
         screen += f" of display {d.display_id} ({d.width_pt:.0f}x{d.height_pt:.0f} {unit})"
     screen += f", captured at t={frame.t:.2f}s"
     if grid:
-        screen += "; write every X Y" + (", and scroll DX DY," if grid_amounts else "") + " on the 0-1000 grid"
+        screen += "; write every X Y" + (", and scroll DX DY," if android else "") + " on the 0-1000 grid"
     lines.append(screen)
     if cursor_px is not None:
         cx, cy = cursor_px
@@ -424,11 +439,21 @@ def build_context(
             "Mode: guide. Nothing you write is executed in the app: answer, point and draw, then stop. "
             "The user does the steps."
         )
+    elif dry_run and android:
+        # With the line below it went round for 21 turns, guessing at places on a screen it never got to see.
+        lines.append(
+            "Mode: dry-run. Each command is only marked on the screen and never carried out, so the screenshot "
+            "keeps showing this same screen, also after wait or inspect. Write the steps you would take on this "
+            "screen, each once, and none for a screen you cannot see. End the same reply with done \"...\" and "
+            "say in it, in words, which steps would follow."
+        )
     elif dry_run:
         lines.append(
             "Mode: dry-run. Commands are recorded, not executed, so the screenshot keeps showing the "
             "original screen. Assume every confirmed command worked. Do NOT repeat confirmed commands: "
             'continue with the next steps of the task, and write done "summary" once all steps are emitted.'
         )
+    elif android and confirmed:
+        lines.append('If this screenshot already shows the result of the task, write only done "summary".')
     lines.append(f"Turn {turn} of {max_turns}. Reply with command lines only.")
     return "\n".join(lines)

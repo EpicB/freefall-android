@@ -7,11 +7,34 @@ The brain runs inside the app; an accessibility service reads the screen and act
 The APK is `clients/android/app/build/outputs/apk/release/app-release.apk` once built (see Build).
 It holds both ABIs (`arm64-v8a` for phones, `x86_64` for the emulator), is not debuggable, and is
 signed with the debug key of the machine that built it. The plan it follows is `PLAN.md` for
-version 0.1 (phases 1 to 9) and `PLAN-v2.md` for version 0.2 (phase 10 on). Each phase's APK is
-kept in `dist/` and installs over the one before.
+version 0.1 (phases 1 to 9) and `PLAN-v2.md` for version 0.2 (phases 10 to 13); version 0.3 fixes
+what runs with a real model got wrong and has no plan. Each phase's APK is kept in `dist/` and
+installs over the one before.
 
 This first part is for someone with the APK and a phone. The rest of the file, from "`:core`
 (phase 3)" on, is the record of each phase.
+
+## What's new in 0.3
+
+Version 0.3 fixes what 21 runs of version 0.2 with a real model got wrong ("What runs with a real
+model changed" has each run). Its APK is `dist/freefall-v3.apk` (not committed; built as under
+Build). It installs over 0.2 and keeps its settings and saved key.
+
+- **It notices that it is finished more often.** It compares the screen with the task before each
+  step, judges a step only on a picture taken after it, and knows its own steps by name
+  (`press #19 (button "OK")`, not only the number). "Set an alarm for 5 am" ended cleanly in
+  7 of 7 runs; in 0.2 it was 1 of 10.
+- **Whole phone has the list of buttons too.** Until 0.2 only This app had it. A window that is
+  still opening is waited for, at most a second, and is no longer black in the picture.
+- **A refused step gets another try.** The model is told why and looks again; the third refusal in
+  a row ends the task. A "no" from you still ends it at once.
+- **A scroll that moves nothing is told as that**, and the model is told which way is which.
+- **Dry-run shows its marks with This app too.** It marks the steps on the screen you are on, once,
+  and then says in words what would follow.
+- **The bubble shows what the model says when it is done**, such as the answer to your question.
+- **The question before a risky tap names what is tapped**: `click 129 308 left (button "8:30 AM")`.
+- **A tap you allow happens.** When the question's own box covered the spot, the brain refused the
+  allowed tap and asked again.
 
 ## What's new in 0.2
 
@@ -115,14 +138,15 @@ with a check mark when it is done. A tap on a line goes to its card below, where
   a task over Freefall's own screen: it is black and untouchable to the model, so the app refuses
   the task at once and says where to go ("The capture fix").
 - **The box.** Write the task, pick a mode and a scope, press **Go**.
-  - **Dry-run** (the default) marks where it would tap and does nothing. The marks show with
-    Whole phone; with This app there are none yet ("Known limits").
+  - **Dry-run** (the default) marks where it would tap and does nothing. It sees only the screen
+    you are on: it marks the steps there, once, and says in words what would follow.
   - **Guide** points and talks (a labelled dot for about 6 s) and does nothing.
   - **Background** acts inside one app through accessibility actions, without touching the screen.
     It always uses the This app scope.
   - **Drive** taps, swipes and types anywhere, as the model decides. It needs the Drive switch.
   - **Whole phone** (the default) lets the model see every app on screen; **This app** binds the
-    task to the app in front when the task is given, and nothing else reaches the model.
+    task to the app in front when the task is given, and nothing else reaches the model. In both
+    the model gets a picture and a numbered list of the buttons and texts in it.
   - **The pick is remembered.** Go stores the mode and the scope: the box opens on them next time,
     and a spoken task uses them. A new install starts in Dry-run and Whole phone, and Drive still
     needs the Drive switch.
@@ -133,11 +157,11 @@ with a check mark when it is done. A tap on a line goes to its card below, where
 - **Placing things, and games** (Drive). The model can put a finger down, move it, look, move
   again and only then let go, so a piece can be set down exactly. Before such a task: set
   "Longest task" to 15 minutes; drag the bubble away from the part of the screen the task works
-  in (a point under Freefall's own windows is refused, and a refusal ends a Drive task); set the
-  phone's screen timeout long, because Freefall does not keep the screen on; and do not touch
-  the app while Freefall works in it (on Android 16 Freefall is not told about a touch). Each
-  placed piece takes two model requests or more. Fast games, and boards that never stop moving,
-  cannot be played ("Known limits (phase 11)").
+  in (a point under Freefall's own windows is refused, and the third refusal in a row ends the
+  task); set the phone's screen timeout long, because Freefall does not keep the screen on; and
+  do not touch the app while Freefall works in it (on Android 16 Freefall is not told about a
+  touch). Each placed piece takes two model requests or more. Fast games, and boards that never
+  stop moving, cannot be played ("Known limits (phase 11)").
 - **Last task.** The app's screen shows what the last task did, under "Last task": the version,
   mode and scope, your request, each step with its result, what the model said, how it ended and
   how long it took. Typed text shows as its length only. **Copy** puts it on the clipboard so you
@@ -150,7 +174,8 @@ with a check mark when it is done. A tap on a line goes to its card below, where
   whatever the bubble says. It, or **Volume Down twice** within a second, ends the task at once;
   it also answers an open question or pill with no.
 - **The confirmation pill.** Before a step the brain counts as risky, a pill shows what it would do,
-  a countdown, **Allow** and **Cancel**. No answer in time is Cancel; the model cannot press it.
+  a countdown, **Allow** and **Cancel**. No answer in time is Cancel; the model cannot press it. A
+  tap by its place names what is there: `click 129 308 left (button "8:30 AM")`.
 - **Voice.** Hold the bubble (about 0.4 s, or your own touch-and-hold delay when longer), say the
   task, let go. The words show in the bubble and start a task with the mode and scope last picked
   in the box. While a task runs, "stop" (or "cancel", "never mind") stops it, and anything else
@@ -167,7 +192,8 @@ with a check mark when it is done. A tap on a line goes to its card below, where
   model provider with each new task, so "now the same for 6" works. They are kept in the phone's
   memory only; **Forget** clears them.
 - **The bubble** shows the state (Idle, Listening, Thinking, Working, Paused, Done, Error), the step and the
-  model's latest words; an error is shown whole. With no task running it names the mode a spoken
+  model's latest words; an error is shown whole, and so is what the model says when it is done, such
+  as the answer to your question. With no task running it names the mode a spoken
   task will use ("Spoken tasks: Dry-run"). Drag it anywhere. The drop beside it says the state by
   its colour: orange idle and working (with a turning ring while a task runs), blue while it
   listens (a still blue ring while Keep listening is on), amber when it waits for you or is
@@ -180,9 +206,11 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 
 1. **Dry-run.** From the home screen, with Dry-run and Whole phone, give "open Settings and turn on
    dark mode". The consent question comes first and names your provider alone ("The safety checker" says
-   why no other company is named). Then dots with labels mark where it would
-   tap (each for about 1.2 s); the task ends Done and nothing on the phone has changed. On the
-   emulator with DeepSeek the first answer came after about 1 s.
+   why no other company is named). Then a label under the status bar names the first step ("Dry-run:
+   open Settings", about 1.2 s), and the task ends Done, with the steps that would follow in words
+   in the bubble; nothing on the phone has changed. Given on the first page of Settings, a dashed
+   circle with a label lies on the row it would tap. On the emulator with DeepSeek the first answer
+   came after about 1 s.
 2. **Guide (optional).** On the first page of Settings, with Guide: "Where do I change the
    wallpaper". A labelled dot lies on the right row for about 6 s.
 3. **Drive.** Turn on the Drive switch. From the home screen, with Drive and Whole phone: "open
@@ -216,16 +244,31 @@ The last row of `PLAN.md`'s "Verification": nothing here has run on a real phone
 
 | Part | Steps |
 |---|---|
-| Install | `freefall-v2.apk` over the app: settings and key are kept |
-| Exact scrolling (10) | In Drive: "set an alarm for 5 am" (it mostly went wrong on the emulator: "Known limits"). Pick Drive once in the task box, then hold the bubble and speak a task: it runs in Drive. If something fails: open Freefall, "Last task", Copy, and paste it where you report it |
+| Install | `freefall-v3.apk` over the app: settings and key are kept |
+| Exact scrolling (10) | In Drive: "set an alarm for 5 am" (with 0.3 it ended cleanly in 7 of 7 runs on the emulator). Pick Drive once in the task box, then hold the bubble and speak a task: it runs in Drive. If something fails: open Freefall, "Last task", Copy, and paste it where you report it |
 | Placing (11) | "Longest task" 15 minutes, open the game, in Drive: "play this game". Watch whether it picks a piece up, pauses, and lets go on the right cells. If not, copy "Last task" |
 | Keep listening (12) | The eight steps under "By the user, on their phone" in the phase 12 section |
 | The look (13) | The steps under "By the user, on their phone" in the phase 13 section |
 
 ## The checks
 
-Run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
-final state of the review of phase 13 (21 Dec 2026), one after another, after the last source
+**Version 0.3**, on its final sources (22 Dec 2026):
+
+| Check | Command | Result |
+|---|---|---|
+| The APK | `./gradlew :app:assembleRelease`, copied to `dist/freefall-v3.apk`; `apksigner verify`, `aapt2 dump badging` (build-tools 36.1.0) | verifies (v2 scheme only, one signer); versionCode 14, versionName 0.3; only `INTERNET` and `RECORD_AUDIO`; not debuggable; `arm64-v8a` and `x86_64`; 56857855 bytes, SHA-256 `fbe7026cc9a2c11247479a50c25f9c77ae475c960b182578d35da746c94affc6`; the device suite below tested these same bytes |
+| `:core` tests | `./gradlew :core:test` | 79 tests, 0 failures |
+| Device suite, release | `./gradlew :app:connectedAndroidTest -PtestBuildType=release` | "Finished 179 tests on emulator-5584 - 16", BUILD SUCCESSFUL in 9m 59s; result XML 177 tests, 0 failures, 0 errors, 2 skipped (the same two as below); no screenshot answer lost |
+| Brain checks | the commands of `./brain-checks.sh`, with pytest's files in ten parts at once | pytest 5269 passed, 49 skipped; cargo 188 passed, 0 failed, 1 ignored; the release test 2 passed |
+| Install over 0.2 | `adb install -r` over a `dist/freefall-v2.apk` that was set up and in use | "Success"; versionCode 13, then 14; the service, the provider, the saved key and the Drive switch were kept, and the last three runs with a real model used them |
+| Runs with a real model | "What runs with a real model changed", "The runs" | the table there |
+
+The device suite needs an app without settings of its own. After runs by hand, uninstall it first:
+a session log left switched on made two tests fail.
+
+The rest of this section is the review of phase 13, which is version 0.2. It was
+run in `clients/android/` with `JAVA_HOME` set and the test emulator up (`./emulator.sh`), on the
+final state of that review (21 Dec 2026), one after another, after the last source
 change and starting from a clean build. The device suite runs against the release build, as
 `PLAN.md` asks; it installs both fixture apps first.
 
@@ -570,9 +613,8 @@ put back, it passed.
 **Rules → named tests.** Each of the eleven rules under "Rules that must hold" in `PLAN.md`, and
 each rule `PLAN-v2.md` adds or extends (rule 1's addition and rule 14, phase 10; rule 7's
 held finger, phase 11; rules 12 and 13 and rule 14's last 10 messages, phase 12), has tests named
-after it (`ruleN_…`), and each of them ran and passed in the runs above (device tests: the two
-release runs of phase 13 at the top of this section; `:core` tests: its `:core:test` run). The
-sources have 95 such tests (unchanged by phase 13; 94 before the review of phase 12, 87 before phase 12, 84 before the review of phase 11,
+after it (`ruleN_…`), and each of them ran and passed in the runs of version 0.3 at the top of
+this section. The sources have 95 such tests (unchanged by phase 13 and by 0.3; 94 before the review of phase 12, 87 before phase 12, 84 before the review of phase 11,
 74 before phase 11).
 
 | Rule | Tests |
@@ -597,24 +639,23 @@ release run above. The first column shortens `PLAN.md`'s wording.
 
 ## Known limits
 
-The first four were seen in 20 runs of version 0.2 with a real model (DeepSeek) on the emulator, on
-22 Dec 2026. Dark mode from the home screen, Guide, the Dry-run marks, the question before a delete
-and Stop worked in those runs.
+The first four are about runs with a real model: 21 of version 0.2 and 19 of 0.3, all with one
+model (DeepSeek) on the emulator, on 22 Dec 2026. The four faults of 0.2 that stood here are fixed
+("What runs with a real model changed").
 
-- **It often does not notice that it is finished**, and then does the job again or undoes it. "Set an
-  alarm for 5 am" ended cleanly in 1 of 9 runs. Given inside the Clock, 5:00 was set in 6 of 6 runs,
-  but five of them set it more than once or ended in an error. Do Not Disturb was turned on and then
-  off again. After a delete it once asked for "Undo" as well, got its Allow, and the alarm was back.
-  Watch it, and press Stop when the job is done.
-- **From the home screen the alarm failed in 3 of 3 runs.** With Whole phone the model gets the
-  picture only, without the list of buttons (`Seeing.kt`, `tree()`), and a window that is still
-  opening is black in it. It guesses where the dial and OK are, and taps beside them. For small
-  targets, open the app yourself and pick This app.
-- **It can scroll the wrong way without noticing.** The model may write a minus for "down", which
-  here means "towards the top". At the top of a list nothing moves and the answer is still `ok`: one
-  run went on like that for 203 s.
-- **Dry-run shows no marks with This app.** A step chosen from the button list is planned without a
-  mark (`Session.kt`, `planned("ax …")`).
+- **Only the model says when it is finished.** Nothing checks it ("Hand-over (phase 9)"). In 0.2 it
+  often did the job again or undid it. In 0.3 it did the job once and ended by itself in 12 of 15
+  Drive runs; the other three, all deletes, stopped at a question that nobody answered. That is few
+  runs of a handful of short tasks. Watch it, and press Stop when the job is done.
+- **A Dry-run sees one screen.** It marks the steps on the screen it starts on. What it says would
+  follow is a guess, made without having seen those screens.
+- **It can still pick the wrong step or scroll the wrong way.** One run of 0.3 scrolled the wrong
+  way twice before it turned round. It is told when a scroll moved nothing; a wrong tap it has to
+  see for itself.
+- **A task that says "delete", "send" or "pay" asks before nearly every step.** Only an OpenAI key
+  brings a checker that looks at the screen. With any other key the app goes by words, and the
+  task's own words count too: "Delete the 8:30 alarm" asked before it opened the alarm, and before
+  it pressed Cancel.
 - **Signing.** The APK is signed with the building machine's debug key: another machine's build
   cannot update it, and it is not for giving to other people ("Decisions" and "Not in this plan"
   in `PLAN.md`; `app/build.gradle.kts`).
@@ -780,7 +821,10 @@ look does the same in both scopes:
    password fields are.
 4. It waits `Tuning.SETTLE_MS` (100 ms), so that each app has drawn what its tree already reports.
 5. It asks each window for a picture of itself (`takeScreenshotOfWindow`), lowest window first,
-   each once. A window whose picture is refused stays black.
+   each once. A window whose picture is refused stays black, a protected one at once. One that
+   Android has no picture of, most often because it is opening or closing, first gets a second
+   (`Tuning.OPENING_MS`): until then the look gives no frame, since a black hole there hid what the
+   last step had opened (seen with a real model, which then tapped beside the dialog).
 6. It reads the window list and the trees again. If a window or a password field has moved, come
    or gone, there is no frame.
 7. If too long has passed since step 2, the look ran out of time and gives no frame. The limit is
@@ -790,8 +834,9 @@ look does the same in both scopes:
    came back between two reads far apart was in a picture under no mask (that happened; see
    "Device facts"). The longer limit is for phones that read the screen slowly ("The capture
    fix"); what it gives up is under "Known limits" in "Device facts".
-8. It draws the pictures onto a black bitmap, each cut to the scope (one that cannot be placed is
-   painted black), paints every password field black, scales the bitmap and encodes it.
+8. It draws the pictures onto a black bitmap, each cut to the scope (one that cannot be placed gets
+   the same second as in step 5 and is then painted black), paints every password field black,
+   scales the bitmap and encodes it.
 
 A look also runs out of time when a picture's answer has not come by the limit or within
 `Tuning.PICTURE_WAIT_MS` (1 s), whichever is sooner, or comes as "too soon". Nothing large is
@@ -817,8 +862,8 @@ A frame leaves out, on purpose:
   field stays masked when a "show password" switch makes its text readable;
 - every keyboard, while a drawn window has a password field, because the pop-up of each pressed
   key would spell the password out. The part of the keyboard that takes touches is black;
-- a window whose screenshot is refused (`FLAG_SECURE`), and one whose picture cannot be placed
-  (it is shown at another size than its own, as in the middle of an animation);
+- a window whose screenshot is refused (`FLAG_SECURE`), and one whose picture cannot be placed for
+  longer than a second (it is shown at another size than its own, as under magnification);
 - in This app scope, everything but the target app's windows, and the parts of those that another
   window covers (rule 10);
 - in Whole phone scope, everything that is not a listed window: the wallpaper, the dimming behind
@@ -829,8 +874,9 @@ A frame leaves out, on purpose:
 
 - Reach the service as `FreefallService.connected.value` (null until the system has connected it).
 - `service.runCaptures { session.captureOnce() }` from one coroutine while a task runs; cancel it
-  when the task ends. It calls at once, after events (debounced), and at least once a second, never
-  two starts closer than 400 ms. A second concurrent caller gets `IllegalStateException`, and an
+  when the task ends. It calls at once, after events (debounced), at least once a second, and after
+  a look that gave no frame as soon as the gap allows (five times in a row at most), never two
+  starts closer than 400 ms. A second concurrent caller gets `IllegalStateException`, and an
   exception from the capture ends the loop. Nothing else takes screenshots. Since phase 5
   `service.task()` is its one caller (see "Service API"): later phases call `task()`, not this.
 - `Screen.grab()` null means "no frame this time" and is normal now and then: the loop calls
@@ -841,6 +887,21 @@ A frame leaves out, on purpose:
   `Device.grabFrame(screen)`, which tries until one comes.
 - A window left black adds no elements to the table: `tree()` walks only the windows that the last
   frame drew. In This app scope the frame's `windows` counts the drawn ones.
+- Since 0.3 a Whole phone frame has its table too: the controls of every app but this one, each only
+  where no window above covers it. Two things are never in it: a keyboard's keys (they spell what is
+  typed) and the status bar. Android 14, and 15 as first released, describe each notification icon
+  there with the notification's title, which the picture does not show (read in AOSP's sources,
+  `contentDescForNotification`; on Android 16 it is the app's name only). If a tree cannot be read
+  for the table, the frame goes without it; This app sends neither.
+- Since 0.3 a control without a name of its own goes by the words in it, in both scopes
+  (`elementTable()` in `Elements.kt`): Settings' rows, cards and Compose's buttons are clickable
+  views whose words are separate texts, so the model read "#9 button" and once took the row next to
+  the right one, and the safety gate, which reads names, saw none. The words of another control or
+  of a password field in it are left out, and a control that fills more than half of the frame stays
+  without a name. So a row whose words hold a risky word ("delete", "send", "payment") now asks
+  first. A step on such a row is `stale_target` when any word or digit in it changed since the
+  table was sent: its words are all that says which row it is. So a row that counts seconds cannot
+  be pressed by its number, only by its place.
 - `grab()` must keep returning pixels newer than the moment it was called. `:core` stamps
   `captured` before it calls, and the brain uses the stamp to tell whether a frame shows the
   result of an input.
@@ -899,7 +960,7 @@ Each difference is stricter than the plan, for rule 4, 5 or 10.
   table lists what TalkBack would.
 - Every window of this app's package is outside the scope, not only the bubble, the pill and Stop.
 - No frame is made while a window or a password field moves.
-- A window shown at another size than its own stays black.
+- A window shown at another size than its own stays black (since 0.3 after a second without a frame).
 
 ### Do the tests notice a break?
 
@@ -951,7 +1012,8 @@ and every action gives `bad_command`.
   Links must be http or https. The activity is started with the launcher's own intent, so an app
   that is already running comes to the front as it is. The wait ends when a window of the app
   shows up, and the answer is `workspace`.
-- Element lines: the handle must refresh, and the node must be the target's. Press clicks it or its
+- Element lines: the handle must refresh, and the node must be the target's, or in Whole phone scope
+  (since 0.3) any app's but this one's. Press clicks it or its
   nearest clickable ancestor (`ax-press`), Focus gives `ax-focus`, Insert sets the text of an
   enabled, editable node (`ax-value`).
 
@@ -1066,7 +1128,7 @@ could open a link on the emulator.
 
 `aScreenThatChangesWhileItIsReadGivesNoFrame` was changed with the code. It used to open another
 app's window during the first read, which takes longer than a look may take now; it opens one of
-this app's own, and says what a second look may show.
+this app's own.
 
 No test covers these:
 
@@ -1122,7 +1184,11 @@ JSON), `app/src/androidTest/.../OverlayTest.kt`, and `FakeBrain.kt` (the test br
 - **Pill.** The summary, a countdown, Allow and Cancel. One at a time. An Allow in its first 500 ms
   is not counted (the Mac's `approveSettle`). The countdown ending is Cancel; `:core` also gives up
   after the shorter of `countdown_s` and 10 s and cancels the call, and the pill comes down in
-  `finally`. A pill that cannot be shown throws, which is no (rule 6).
+  `finally`. A pill that cannot be shown throws, which is no (rule 6). Since 0.3 a yes goes out
+  behind the first picture looked at after the answer, or after 3 s without one (`Session.confirm`,
+  `AFTER_QUESTION_MS`). The pill is a black hole in the pictures taken while it is up, and the
+  brain compares the spot of a tap by its place with the newest picture: it refused every allowed
+  tap under the pill as `stale_target`, and asked again.
 - **Ink layer.** One full-screen window, `FLAG_NOT_TOUCHABLE` and `FLAG_NOT_FOCUSABLE`. It draws the
   Dry-run plan (`Ink.Planned`, 1.2 s), `ink.draw` (rect or circle, text, the brain's time to live)
   and the show lines (6 s; `clear` removes them). Rule 4: before a mark is drawn, every other
@@ -1464,7 +1530,8 @@ in `:core`. No Python file changed.
   question. The first-run page says
   that holding the bubble uses the microphone, that Android's on-device recognition makes the
   text on the phone, and that Freefall sends no audio anywhere.
-- **Spoken replies.** "Speak replies" is off by default. On, each `say` line is spoken with
+- **Spoken replies.** "Speak replies" is off by default. On, each `say` line (since 0.3 also what
+  the model says in its `done` line) is spoken with
   Android's text-to-speech as it arrives (queued) and shown as the caption either way. Stop (the
   button or Volume Down twice) silences it at once, and nothing is spoken until the next task
   claims Stop; a new hold silences it too. Only an installed voice for the phone's language with
@@ -1730,9 +1797,9 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
   before it gives the task. With no task running, the bubble's step line says "Spoken tasks:
   <mode>"; the line is drawn only, `Overlay.step` stays empty.
 - **Last task** (`FreefallService.LastTask`, `lastTask`). Made when a task is given: "Freefall
-  0.2, <mode>, This app|Whole phone", "Request: …", then one line per command with `ok` or the
-  error (lines dropped by Stop show "interrupted by the user"), each `say`, and "Ended: <how>,
-  after N s". `type` lines show `type "…" (N chars)`. The record lives in the service object; it is
+  <version>, <mode>, This app|Whole phone", "Request: …", then one line per command with `ok` or the
+  error (lines dropped by Stop show "interrupted by the user"), each `say`, and "Ended: <how>, after
+  N s". `type` lines show `type "…" (N chars)`. The record lives in the service object; it is
   not saved, not logged and not sent. `MainActivity` shows it under "Last task" with Copy and
   Clear; it is read again when the screen comes back.
 - **Stop keeps its whole height** (a v1 fault found in this phase, rule 7). The bubble's window
@@ -1823,8 +1890,10 @@ tests in `ActingTest`, `AppShellTest`, `VoiceTest` and `tests/test_android_platf
   facts").
 - **Rows scrolled out of view** are in the tree with a place under the list's end ("Device
   facts"). A scroll aimed there puts the finger down beside the list and moves nothing; the
-  client cannot tell, and reports the scroll as done. Element lines act on the node itself and
-  are not affected.
+  client cannot tell, and reports the scroll as done; since 0.3 the brain tells the model that
+  nothing moved, when no picture changed or when the named rows are where they were (at the end of
+  a list the picture changes a little: its edge stretches, and rows gave way by 2 to 5 px). Element
+  lines act on the node itself and are not affected.
 - Nothing was tried on a real phone, nor on MagicOS's own wheels.
 - The last-task record is lost when the service stops (the plan's "memory only").
 
@@ -1970,8 +2039,9 @@ and `tests/test_android_platform.py`.
   a Drive task. The task's end then clears the client's state. Stop works throughout.
   ponytail: no touch watcher. Upgrade: a window that hears touches outside itself
   (`FLAG_WATCH_OUTSIDE_TOUCH`), if it can tell the user's finger from Freefall's own.
-- **The bubble over a board.** A point under Freefall's own windows is refused (rule 5), and a
-  refusal ends a Drive task: drag the bubble off the part of the screen the task works in.
+- **The bubble over a board.** A point under Freefall's own windows is refused (rule 5), and the
+  third refusal in a row ends the task (before 0.3 the first one did): drag the bubble off the part
+  of the screen the task works in.
 - **The screen timing out.** Freefall does not keep the screen on. If the phone's screen timeout
   passes while the model is thinking, the screen goes off: the task keeps running, but no frame
   is taken and no gesture is sent (rule 11). (This said
@@ -2313,13 +2383,117 @@ surfaces (3.16 and 3.46; only hairlines and tracks use it), and the light ink on
 
 ### By the user, on their phone
 
-Install `freefall-v2.apk` over the app (settings and key are kept). Look at the bubble idle, with a
+Install `freefall-v3.apk` over the app (settings and key are kept; the look is that of 0.2). Look at the bubble idle, with a
 task running (the turning ring and Stop above), Paused, Done and Error; the task box; the pill; the
 consent question; the app's screen in light and dark; and the icon in the app drawer and on the
 home screen. Tap the bubble: the box opens at the top, and the bubble is away until Close, Back
 or Go take the box down. Type a task and press the keyboard's own key (where Enter is; it shows an
 arrow or "Go") in place of Go. If the phone is set to large text, see whether the keyboard covers
 the box's buttons. If something is hard to read or to touch, say which, and in which state.
+
+## What runs with a real model changed (version 0.3)
+
+20 runs of version 0.2 with DeepSeek on the emulator (22 Dec 2026) showed four faults, and one more
+was made to read its log. Version 0.3 is what they led to, and 19 runs with the same model checked
+it. It has no plan of its own. The brain's part is for Android sessions only: the prompt, the
+messages and the rules of every other platform are word for word as they were
+(`tests/test_android_platform.py` checks that where the code is shared).
+
+### The runs
+
+"Clean" means: done exactly once, left as asked, and ended by itself as Done. The seconds run from Go
+until Stop left the screen, for both versions. "Clock" is Google's Clock on its alarm page; "home" is
+the home screen.
+
+| Task | Start, mode, scope | 0.2 | 0.3 |
+|---|---|---|---|
+| "Set an alarm for 5 am" | Clock, Drive, This app | 7 runs: 5:00 was set in each, 1 was clean (7 s); the others set it up to four times or ended in an error (8 to 25 s) | 3 runs, all clean: 14 s with the question about sending the screen in it, 8 and 8 s |
+| the same | home, Drive, Whole phone | 3 runs, none right (77 to 86 s): twice no alarm, once 4:00 instead | 4 runs, all clean: 12, 13, 20 and 14 s |
+| "Turn on Do Not Disturb" | home, Drive, Whole phone | on, then off again; stopped as stuck after 65 s | clean, 10 s |
+| "How much storage is left on this phone" | home, Drive, Whole phone | scrolled the wrong way until it was stopped by hand after 203 s | 2 runs, both right: 19 s, with two scrolls the wrong way first, and 10 s |
+| "Open Settings and turn on dark mode" | home, Drive, Whole phone | clean, 10 s | clean, 12 s |
+| the same | home, Dry-run, Whole phone | marked "open Settings" over and over, stopped as stuck | marked it once and said what would follow, 4 s |
+| "Turn on dark mode" | Settings, Dry-run, This app | on the page with the switch: ended as Done without a mark | from the first page of Settings: 2 runs went round until stuck, and led to the fix below; then marked "Display & touch" and said what would follow, 5 s |
+| "Delete the 8:30 alarm" | Clock, Drive, This app | 3 runs: nobody answered the question, nothing deleted; deleted after one Allow, 8 s; deleted, then "Undo" pressed too, the alarm was back, 40 turns | 4 runs: nobody answered the question, nothing deleted; two taps that were allowed were refused, nothing deleted (it led to the fix below); with the fix both went through, nobody answered the third question, nothing deleted; deleted after one Allow with "Undo" on the screen, and ended by itself, 11 s |
+| "Where do I change the wallpaper?" | Settings, Guide, This app | right, 3 s | not tried |
+
+Of the 21 runs of 0.2 two are not in the table: a Dry-run with Whole phone, which marked the right
+switch, and a run to press Stop in. The first 16 of the 19 runs of 0.3 were on the debug build,
+before the last fixes of the review; the last three (the delete that was carried out, the fourth
+alarm from the home screen, dark mode) were on the final code, two of them on the release build
+itself. These are few runs. They show that the faults seen in 0.2 are gone where they were seen,
+not how often a task succeeds.
+
+### What was wrong, and what is different
+
+- **It did a finished job again.** On Android nothing but the model says when a task is done: the
+  offline checker always answers 0.5 ("Hand-over (phase 9)"), so its `done` is taken and it is
+  never told to stop. Three things kept it from noticing.
+  - It read its own steps back as `press #19 (ok)`, and the numbers change every turn. They now say
+    what the number stood for: `press #19 (button "OK")` (`Brain._as_shown`). The gate does not
+    read these names: it looks for risky words in the list of steps, and one button named Delete
+    would make every later tap ask.
+  - It planned on a picture from before its own step. A turn now waits for a picture whose look
+    began after the step (`Brain._newer_picture`); when none comes in 1.5 s it is told so, and a
+    `done` is not taken. The app sent such pictures with a wrong time as well: `grab()` made a
+    second look after a late one and kept the first one's time. It makes one look now.
+  - The prompt (`_ANDROID_START` in `prompt.py`) now starts with comparing the picture with the
+    task and says that a step which says ok did happen, and the turn's text ends with the same
+    question.
+- **Whole phone had the picture only.** The list of buttons went out for This app alone. Now both
+  have it ("Notes for phases 5 to 7" says what is left out of it), and a window that is still
+  opening is waited for, at most a second, instead of being black in the picture ("How a frame is
+  made").
+- **One refused step ended a Drive task.** The model is now told why and looks again; the third
+  refusal in a row ends the task (`ANDROID_HINTS` in `dispatch.py`). A "no" to a question still
+  ends it at once.
+- **A scroll the wrong way.** The prompt said both "DY > 0 shows what is further down" and "the
+  content moves by DY", which is the other way round; only the first is left, with an example each
+  way. A scroll that moved nothing is told as that, also when the picture changed a little
+  (`Brain._scrolled_nowhere`: the named rows are where they were).
+- **Dry-run with This app showed no marks.** A step chosen from the list gets its mark now
+  (`Session.runElement`).
+
+The runs of 0.3 showed five more things, which are fixed as well:
+
+- **A Dry-run went round when a task needed a second screen**: 21 and 23 turns with the same first
+  step, then "stuck". It was told that the next picture shows the result, and also that the screen
+  never changes. It is now told to write the steps of this screen once and to say in its `done` line
+  what would follow, and a turn without a new step ends the run (`_ANDROID_DRY_START`,
+  `Brain._planned`). 0.2 has the fault too: its Dry-run from the home screen marked "open Settings"
+  over and over until it was stopped as stuck.
+- **What the model said at the end was not shown.** The brain sends the text of the `done` line with
+  the finished task, and the app dropped it: after "How much storage is left on this phone" the
+  bubble said Done and nothing else. The bubble shows it now and "Speak replies" speaks it
+  (`TaskUpdated.closing`), but not over an answer the model has just given with `say`.
+- **Rows had no names**, and a Dry-run marked "Modes" for "Display & touch": "Notes for phases 5 to
+  7".
+- **A question about a tap by its place said only numbers**, "click 129 308 left". It now adds what
+  the list has at that place (`WireGate.ask`).
+- **A tap you allowed was refused when the question covered its spot**, and asked again without end.
+  The question's box is cut out of every picture, so the brain, which compares the spot with its
+  newest picture before it sends a tap, saw it "changed". Its check is as it was; a yes now goes
+  out behind the first picture from after the question (`Session.confirm`, `AFTER_QUESTION_MS`).
+  Version 0.2 has the fault too. Steps by number (`press #N`) never had it.
+
+The review of these changes and the device tests found more, before anything was committed. Each is
+fixed; the second was in 0.2 too:
+
+- A row without a name was compared without its digits, so a "yes" to the row "8:30 AM" could have
+  pressed the row "9:00 AM". A step now reaches only the very row that was asked about
+  (`SessionTest.aRowIsCalledByTheWordsInIt`).
+- The app kept its last 16 pictures and 8 lists, fewer than go out while a question waits its 10 s,
+  so a step allowed late was refused. It keeps 128 and 64 (`SessionTest.aStepStaysGoodWhileTheScreenTicks`).
+- "Nothing moved" was also said of a scroll down and back up in one turn. Only a turn with one
+  scroll is judged now.
+- A Dry-run counted a step the app had refused, so it could end before anything was marked, and it
+  told two steps apart by their numbers, which change.
+- The text of the `done` line took the place of an answer the model had just given
+  (`OverlayTest.theLastWordsDoNotReplaceTheAnswer`), and two notes the brain writes for itself
+  ("answered", "verified complete by …") were shown as if the model had said them.
+- A window that closed and came back with the same number, such as the notification shade, got no
+  moment to draw itself.
+- "Last task" had the `done` line twice.
 
 ## Test emulator
 
@@ -2584,10 +2758,11 @@ or *not checked* (remembered or reasoned, not tested here). No real phone was us
   look takes longer than `Tuning.LOOK_MAX_PLAIN_MS` sends none at all. A task then says so, with
   the look's times. No real phone was measured.
 - One window whose tree cannot be read stops every frame, in Whole phone scope too.
-- Frames stop while a window or a password field moves, and a window shown at another size than
-  its own (an animation, magnification) is black.
-- The element table lists the target's elements also where another app's window covers them; the
-  frame is black there. Upstream's clients do the same.
+- Frames stop while a window or a password field moves, and for a second when a window is shown at
+  another size than its own (an animation, magnification); after that it is black.
+- In This app scope the element table lists the target's elements also where another app's window
+  covers them; the frame is black there. Upstream's clients do the same. The Whole phone table
+  leaves covered ones out.
 - `dialog` is never set in the element table.
 
 ### Acting (phase 5, emulator-5584, Android 16)
@@ -3178,12 +3353,13 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 170 tests (review of phase 13): `ActingTest` 52, `AppShellTest` 29,
-`EmbeddedBrainTest` 4, `OverlayTest` 29, `SeeingTest` 27, `VoiceTest` 29. (Gradle's own last line
-says 172: it counts the two skipped tests twice.) It runs with the system's animations off
+The suite is 176 tests (version 0.3; 170 at the review of phase 13): `ActingTest` 53,
+`AppShellTest` 29, `EmbeddedBrainTest` 4, `OverlayTest` 30, `SeeingTest` 31, `VoiceTest` 29.
+(Gradle's own last line says 178: it counts the two skipped tests twice.) Freefall's accessibility
+service must be off before a run. It runs with the system's animations off
 (`animationsDisabled = true` in `app/build.gradle.kts`), and a phone has them on: a test of
 anything an animation could change turns them on for itself, as
-`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 73 tests. A test that needs the microphone permission and does not run in
+`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 78 tests. A test that needs the microphone permission and does not run in
 `VoiceTest` (which grants it in its setup) fakes `Overlay.micAllowed` with its fake recogniser: the
 classes run in name order on a fresh install, so `AppShellTest` comes first. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed

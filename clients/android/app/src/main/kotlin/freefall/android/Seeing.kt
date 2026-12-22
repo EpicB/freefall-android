@@ -11,6 +11,7 @@ import android.graphics.Region
 import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -74,7 +75,6 @@ class Scope(val region: Region, val draws: List<Pair<Win, Region>>)
  * A window whose package is unknown is another app's. `windows` are in any order.
  */
 fun visibleScope(windows: List<Win>, display: Rect, own: String, target: String?, extra: List<Rect>): Scope {
-    fun ownArea(w: Win) = Region(w.touchable).apply { op(w.bounds, Region.Op.UNION) }
     val cut = Region().apply { extra.forEach { op(it, Region.Op.UNION) } }
     if (target == null) {
         val r = Region(display)
@@ -96,6 +96,27 @@ fun visibleScope(windows: List<Win>, display: Rect, own: String, target: String?
     }
     val region = Region().apply { draws.forEach { op(it.second, Region.Op.UNION) } }
     return Scope(region, draws.reversed())
+}
+
+private fun ownArea(w: Win) = Region(w.touchable).apply { op(w.bounds, Region.Op.UNION) }
+
+/**
+ * Whole phone: each window with its part that no window above covers (by the same areas as [visibleScope]) and
+ * no `extra` rectangle: where its controls can be seen and touched. The list of controls has only those.
+ */
+fun uncovered(windows: List<Win>, display: Rect, own: String, extra: List<Rect>): List<Pair<Win, Region>> {
+    val covered = Region().apply { extra.forEach { op(it, Region.Op.UNION) } }
+    return windows.sortedByDescending { it.layer }.map { w ->
+        val part = Region(w.bounds).apply { op(display, Region.Op.INTERSECT); op(covered, Region.Op.DIFFERENCE) }
+        covered.op(if (w.pkg == own) ownArea(w) else w.touchable, Region.Op.UNION)
+        w to part
+    }
+}
+
+/** The tree as `part` of the screen shows it: a node whose centre is elsewhere is not listed; its children still can be. */
+private fun AxNode.shownIn(part: Region): AxNode {
+    val (x, y, w, h) = rect
+    return copy(role = if (part.contains(x + w / 2, y + h / 2)) role else "", children = children.map { it.shownIn(part) })
 }
 
 /**
@@ -151,6 +172,7 @@ class TreeUnreadable(why: String) : Exception(why)
  * One window's tree as [AxNode]s, rects in screen pixels. `passwords` gets the bounds of every
  * password field. Not-important views are walked (a hidden password field is still found) but
  * get no role, so the table lists what TalkBack would list. A password field's text is never read.
+ * With a `target` only its own nodes count as such ([AxNode.ofTarget]); without one, every node does.
  *
  * `root` comes from [readWindows], so the cache is empty when the walk starts. A child that is not
  * in it is fetched with its batch in the same call ([FETCH]): nothing older than this walk gets in.
@@ -164,7 +186,7 @@ fun readTree(root: AccessibilityNodeInfo, target: String?, passwords: MutableLis
         if (++count > Tuning.TREE_NODE_LIMIT) throw TreeUnreadable("more than ${Tuning.TREE_NODE_LIMIT} nodes")
         val b = Rect().also(n::getBoundsInScreen)
         val rect = listOf(b.left, b.top, b.width(), b.height())
-        val ofTarget = target != null && n.packageName?.toString() == target
+        val ofTarget = target == null || n.packageName?.toString() == target
         if (secret(n)) {
             passwords += b
             return AxNode(role = "field", secure = true, ofTarget = ofTarget, rect = rect, handle = n)
@@ -290,7 +312,20 @@ class Screen(
     @Volatile var why: String? = null; internal set
     private var logged: String? = null
 
+    /** By window id: since when (uptime) it could not be laid down. */
+    private val unplaced = mutableMapOf<Int, Long>()
+
     private fun no(reason: String): Frame? { why = reason; return null }
+
+    /**
+     * True while a window that cannot be laid down now gets time ([Tuning.OPENING_MS]): most often it is opening
+     * or closing, and the next look can. A frame with a black hole there hides what the last step opened: seen
+     * with a real model, which then tapped beside a dialog it could not see, or did the step again.
+     */
+    private fun opening(w: Win): Boolean {
+        val now = SystemClock.uptimeMillis()
+        return now - unplaced.getOrPut(w.id) { now } < Tuning.OPENING_MS
+    }
 
     /**
      * A window for a message: its kind, its app and its place. Its title only when it has no app to
@@ -308,20 +343,21 @@ class Screen(
 
     private fun displayRect(): Rect = service.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
 
+    /** Where the status bar is, or comes when an app that hides it is swiped. */
+    private fun statusBar(): Rect = service.getSystemService(WindowManager::class.java).maximumWindowMetrics.run {
+        Rect(bounds).apply { bottom = top + windowInsets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top }
+    }
+
+    /**
+     * One look. After one that gave no frame the trigger makes the next (FreefallService.runCaptures), stamped anew:
+     * a second look in here had the first one's time, from before a press it already showed, and the brain told its
+     * model that the press had changed nothing.
+     */
     override suspend fun grab(): Frame? {
-        // A look that ran out of time is made once more: most often a lost screenshot answer (see shot()).
-        repeat(2) {
-            try {
-                val f = look()
-                if (f != null) why = null
-                note()
-                return f
-            } catch (e: Late) {
-                why = e.message
-                note()
-            }
-        }
-        return null
+        val f = try { look() } catch (e: Late) { no("${e.message}") }
+        if (f != null) why = null
+        note()
+        return f
     }
 
     /** The reason in the log, once for each run of looks that fail the same way. */
@@ -339,6 +375,8 @@ class Screen(
         val start = SystemClock.uptimeMillis()
         val display = displayRect()
         val before = service.readWindows() ?: return no("Android gave no list of windows")
+        // One that went away gets its moment anew when it is back: the notification shade keeps its id.
+        unplaced.keys.retainAll(before.map { it.id }.toSet())
         val scope = visibleScope(before, display, own, target?.pkg, service.ownRects)
         if (scope.region.isEmpty) return no(target?.let { "${it.label} is not on screen" } ?: "Freefall's own windows cover the screen")
         val wins = scope.draws.map { it.first }
@@ -362,6 +400,7 @@ class Screen(
         // What goes into the frame, lowest window first. Every picture is asked for before anything large
         // is allocated (the frame's bitmap, a picture's copy): see shot() for why.
         val pieces = mutableListOf<Piece>()
+        var early: String? = null // a window gets time: no frame from this look
         var out: Bitmap? = null
         try {
             // ponytail: one picture after the other, 15 to 100 ms each. Ask for them together if frames must come faster.
@@ -377,7 +416,11 @@ class Screen(
                 val area = Region(clip).apply { op(at, Region.Op.INTERSECT) }
                 if (area.isEmpty) return@forEachIndexed
                 val shot = shot(name(w), start + limit) { ex, cb -> shootWindow(w.id, ex, cb) }
-                if (shot == null) Log.w(TAG, "window ${w.id} (${w.pkg}) left black: no picture")
+                if (shot == null) {
+                    // Refused because Android has no surface of it: not yet, or no more. A protected one stays black.
+                    if (lastRefusal in NO_SURFACE && opening(w)) early = "${name(w)} has no picture yet"
+                    else Log.w(TAG, "window ${w.id} (${w.pkg}) left black: no picture")
+                }
                 pieces += Piece(i, area, shot)
             }
             // Nothing may have changed while the pictures were taken: not the window list, not where a window
@@ -410,9 +453,13 @@ class Screen(
                 val shot = p.shot?.let { copy(it) ?: throw Late("the picture of ${name(w)} could not be copied") }
                 val corner = shot?.let { place(onScreen, inWindow, it.width, it.height) }
                 if (shot == null || corner == null) {
-                    if (shot != null) Log.w(TAG, "window ${w.id} (${w.pkg}) left black: its ${shot.width}x${shot.height} picture cannot be placed " +
-                        "(shown as ${onScreen.width()}x${onScreen.height()}, is ${inWindow.width()}x${inWindow.height()})")
-                    shot?.recycle()
+                    if (shot != null) {
+                        val size = "its ${shot.width}x${shot.height} picture cannot be placed " +
+                            "(shown as ${onScreen.width()}x${onScreen.height()}, is ${inWindow.width()}x${inWindow.height()})"
+                        shot.recycle()
+                        if (opening(w)) early = "${name(w)} is still opening or closing: $size"
+                        else Log.w(TAG, "window ${w.id} (${w.pkg}) left black: $size")
+                    }
                     // Black, so that nothing under this window shows where it is.
                     canvas.drawPath(p.area.boundaryPath, black)
                     continue
@@ -420,6 +467,8 @@ class Screen(
                 drawClipped(canvas, shot, corner.x, corner.y, p.area)
                 placed += w
             }
+            placed.forEach { unplaced.remove(it.id) }
+            early?.let { return no(it) }
             seen.forEach { rects -> rects.drop(2).forEach { canvas.drawRect(it, black) } }
             drawn = placed.map { it.id }
             return encode(out, display, if (target == null) null else placed.size)
@@ -457,17 +506,25 @@ class Screen(
     }
 
     override suspend fun tree(): List<AxNode> {
-        val t = target ?: return emptyList()
         try {
             if (!service.screenUsable()) throw TreeUnreadable("screen off or locked") // rule 11
             val ws = service.readWindows() ?: throw TreeUnreadable("no window list")
             val ids = drawn
+            // Left out: a keyboard's keys, which spell what is typed (`type` types), and the status bar, whose icons
+            // Android 14 describes with the titles of notifications: the picture does not show those.
+            if (target == null) return uncovered(ws, displayRect(), own, service.ownRects).mapNotNull { (w, part) ->
+                if (w.type == AccessibilityWindowInfo.TYPE_SYSTEM) part.op(statusBar(), Region.Op.DIFFERENCE)
+                if (w.id !in ids || w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD || part.isEmpty) null
+                else walk(w.root ?: throw TreeUnreadable("no root"), null, mutableListOf()).shownIn(part)
+            }
             return ws.filter { it.id in ids }.reversed().mapNotNull { w ->
                 val root = w.root ?: throw TreeUnreadable("no root")
-                if (w.pkg != t.pkg) null else walk(root, t.pkg, mutableListOf())
+                if (w.pkg != target.pkg) null else walk(root, target.pkg, mutableListOf())
             }
         } catch (e: TreeUnreadable) {
-            why = "${t.label} cannot be read for its list of controls (${e.message})"
+            // Whole phone sends the frame without the list (Session.captureOnce); This app sends neither.
+            if (target == null) Log.w(TAG, "no list of controls: ${e.message}")
+            else why = "${target.label} cannot be read for its list of controls (${e.message})"
             throw e
         }
     }
@@ -537,6 +594,7 @@ class Screen(
 
     private companion object {
         const val TAG = "Freefall"
+        val NO_SURFACE = setOf(AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR, AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW)
         val callbacks = Executors.newSingleThreadExecutor { Thread(it, "freefall-screenshots") }
     }
 }

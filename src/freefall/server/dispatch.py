@@ -119,6 +119,8 @@ def _reported_name(name: str) -> str:
 
 
 class WireGate(SafetyGate):
+    under = None  # SessionBrain._under: the element a tap by position lands on
+
     def __init__(self, session, decider):
         self.s = session
         cfg = session.cfg
@@ -176,6 +178,9 @@ class WireGate(SafetyGate):
             if verdict.reason.startswith("target is ")
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
+        if not target and s.platform == "android" and self.under:
+            # "click 129 308 left" tells a person nothing about what they allow.
+            target = self.under(cmd)
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
         approved = await s.request(
             key,
@@ -368,7 +373,7 @@ class WireSink(Executor):
 # Client refusals the planner can work around. Nothing was posted for any of
 # them, so another turn is safe. A safety denial, a failed post or anything
 # unknown still stops the task, and so does every refusal in Drive mode, where
-# the real pointer and keyboard are in play.
+# the real pointer and keyboard are in play (not on Android: ANDROID_HINTS).
 # What a client's `observed.open` may say an `open` opened (docs/PROTOCOL.md).
 OPEN_KINDS = frozenset({"app", "folder", "url", "draft"})
 
@@ -385,6 +390,16 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# Android: these hold in Drive too. There is no pointer or keyboard to share, the
+# app checks each touch against the windows on screen just before it is made, and
+# a refused one is not made. A window that was still opening ended whole tasks.
+ANDROID_HINTS = RECOVERY_HINTS | {
+    "no_target_app": "no text field has the focus. Tap the field first, then type.",
+    "open_not_found": "no app has that name on this phone. Use the name under its icon, or find it on the home "
+    "screen or in the list of all apps.",
+    "off_target_window": "that point is not on anything you may touch: a black area, a system bar, or a window "
+    "that was just opening or closing. Look at the new screenshot and use something you can see in it.",
+}
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -396,11 +411,12 @@ def _cmd_serial(cmd_id) -> int:
     return 0
 
 
-def recoverable(error, mode):
+def recoverable(error, mode, platform=None):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    android = platform == "android"
+    if not isinstance(error, str) or mode not in ("background", "dry-run", *(["drive"] if android else [])):
         return None
-    return RECOVERY_HINTS.get(error.split(":")[0].strip())
+    return (ANDROID_HINTS if android else RECOVERY_HINTS).get(error.split(":")[0].strip())
 
 
 def client_to_session(at, frame):
@@ -423,6 +439,8 @@ class SessionBrain(Brain):
         if isinstance(self.executor, WireSink):
             self.executor.stopping = self._stopping
             self.executor.releasing = lambda: self._releasing
+        if isinstance(self.gate, WireGate):
+            self.gate.under = self._under
 
     def frontmost_app(self):
         """The client's last report (client.state); None in Private mode when
@@ -565,11 +583,13 @@ class SessionBrain(Brain):
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")
-            elif (hint := recoverable(error, s.mode)) and self._recoveries < MAX_RECOVERIES:
+            elif (hint := recoverable(error, s.mode, s.platform)) and self._recoveries < MAX_RECOVERIES:
                 # The client refused the line and posted nothing: tell the
                 # planner why and let it try another way on the next turn.
                 self._recoveries += 1
-                self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
+                # Android: as the model wrote it, and a long scroll may have moved part of the way.
+                what = f"{self._as_shown(cmd)} was refused" if s.platform == "android" else f"{cmd.raw} did not run"
+                self.feedback.append(f"{what} ({error.split(':')[0]}): {hint}")
             else:
                 self.killswitch.trigger("command failed or denied")
         elif cmd.verb == "note":

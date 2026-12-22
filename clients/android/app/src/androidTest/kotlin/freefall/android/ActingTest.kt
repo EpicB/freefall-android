@@ -982,6 +982,18 @@ class ActingTest {
         refused("off_target_window") { act(h, Gesture.PressKey(Key.Back), Mode.Drive) }
     }
 
+    /** Whole phone: an element line acts in any app, and never on this app's own windows, however the node came in. */
+    @Test fun rule5_wholePhoneActsOnElementsButNotOnOwnOnes() {
+        default()
+        val sc = Screen(s, null)
+        assertEquals("ax-value", runBlocking { sc.act(query(), AxAction.Insert, "Jev") })
+        assertEquals("ax-press", runBlocking { sc.act(search(), AxAction.Press, null) })
+        saw("Results for Jev")
+        overlays += Device.addOverlay(s, Rect(100, 1200, 500, 1500), 0xFF00FF00.toInt())
+        val own = waitFor("own window listed", 5_000) { s.readWindows()?.firstOrNull { it.pkg == s.packageName }?.root }
+        refused("off_target_window") { runBlocking { sc.act(readTree(own, null, mutableListOf()), AxAction.Press, null) } }
+    }
+
     @Test fun rule10_keysAndTextGoOnlyToTheTargetsEditor() {
         default()
         val q = query()

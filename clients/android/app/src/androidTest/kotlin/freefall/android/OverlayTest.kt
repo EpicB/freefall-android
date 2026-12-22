@@ -16,6 +16,7 @@ import freefall.android.Device.FIXTURE
 import freefall.android.Device.shell
 import freefall.android.Device.waitFor
 import freefall.core.AxNode
+import freefall.core.BrainEvent
 import freefall.core.ConsentStore
 import freefall.core.Hooks
 import freefall.core.Mapping
@@ -446,7 +447,7 @@ class OverlayTest {
         assertEquals(Overlay.State.Idle to null, main { ov.state to ov.step })
     }
 
-    /** An error is shown whole: the reason a task got no picture is longer than the three lines a reply gets. */
+    /** An error is shown whole: the reason a task got no picture is longer than the three lines a reply gets. So is what a task says at its end. */
     @Test fun anErrorIsShownWhole() {
         val long = "No picture of the screen: reading the screen took 812 ms: 5 windows, read 230, wait and pictures 410, read 172; " +
             "the limit is 400 ms while a password field is on screen."
@@ -454,11 +455,34 @@ class OverlayTest {
         fun cut() = waitFor("the caption", 5_000) {
             main { ov.bubble.caption.takeIf { it.text.toString() == long && !it.isLayoutRequested }?.layout?.let { l -> l.getEllipsisCount(l.lineCount - 1) } }
         }
+        runBlocking { ov.claimStop() }!!() // as a task does: the last one's Done or error is cleared
         ov.say(long)
         assertTrue("a reply keeps to three lines", cut() > 0)
+        ov.task((BrainEvent.parse("""{"type":"task.updated","data":{"task_id":1,"state":"done","title":"t","notes":["$long"]}}""") as BrainEvent.Task).v)
+        assertEquals(Overlay.State.Done, main { ov.state })
+        assertEquals(0, cut())
+        runBlocking { ov.claimStop() }!!()
         ov.error("refused", long)
         assertEquals(0, cut())
         runBlocking { ov.claimStop() }!!() // as the next task does: the error is cleared
+        ov.label("Listening", null)
+    }
+
+    /** What a task says at its end is shown, but not over the answer it gave just before. */
+    @Test fun theLastWordsDoNotReplaceTheAnswer() {
+        fun end(closing: String, before: () -> Unit): String? {
+            runBlocking { ov.claimStop() }!!() // a new task
+            before()
+            ov.ran("done \"$closing\"", null)
+            ov.task((BrainEvent.parse("""{"type":"task.updated","data":{"task_id":1,"state":"done","title":"t","notes":["$closing"]}}""") as BrainEvent.Task).v)
+            return main { ov.caption }
+        }
+        val answer = "It is 21 degrees"
+        assertEquals(answer, end("Told the user") { ov.say(answer); ov.ran("say \"$answer\"", null); ov.ran("point 5 5 \"here\"", null) })
+        assertEquals("Dark mode is on", end("Dark mode is on") { ov.say("One moment"); ov.ran("press #2", null) })
+        assertEquals("It is off", end("It is off") { ov.say("Let me look"); ov.ran("inspect 0 0 9 9", null) })
+        assertEquals("the next task's own", end("the next task's own") {})
+        runBlocking { ov.claimStop() }!!()
         ov.label("Listening", null)
     }
 
@@ -774,6 +798,31 @@ class OverlayTest {
         // The brain's idle label comes around the task's end: the bubble keeps Done and does not say Listening.
         waitFor("done and idle", 20_000) { seen.labels.toList().takeIf { "task:done" in it && it.lastOrNull { l -> !l.startsWith("task:") } == "Listening" } }
         assertEquals(Overlay.State.Done to null, main { ov.state to ov.step })
+        assertEquals("what the task says at its end", "found", main { ov.caption })
+    }
+
+    /**
+     * The same for a tap by position on a spot that the question itself covers. The pictures taken while it is up have a
+     * hole there, and the brain compares the spot with its newest picture: it refused the allowed tap and asked again.
+     */
+    @Test fun allowLetsATapUnderTheQuestionAct() {
+        val t = default()
+        val r = waitFor("the button", 10_000) { nodes(t).firstOrNull { it.role == "button" && it.title.equals("Search", ignoreCase = true) } }.rect
+        val (x, y) = r[0] + r[2] / 2 to r[1] + r[3] / 2
+        val d = s.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val k = Tuning.FRAME_LONG_EDGE.toDouble() / maxOf(d.width(), d.height())
+        scripted("click ${(x * k).toInt()} ${(y * k).toInt()}\n---\ndone \"pressed\"", """{"risk":4}""") {
+            val seen = Yes()
+            s.hooks = seen
+            runBlocking { s.task("press it", Mode.Background, thisApp = true) }
+            val p = pill()
+            assertTrue("the question at ${onScreen(p.root)} does not cover $x $y", onScreen(p.root).contains(x, y))
+            Thread.sleep(2_000) // a person reads it first; the brain compares only when its picture is older than 1.5 s
+            tap(p.allow)
+            waitFor("the allowed tap", 10_000) { nodes(t).any { it.says("Results for") }.takeIf { it } }
+            waitFor("done", 20_000) { ("task:done" in seen.labels).takeIf { it } }
+            assertEquals("asked once", 1, seen.labels.count { it == "Waiting for you" })
+        }
     }
 
     // ---- rule 5: own windows --------------------------------------------------------------

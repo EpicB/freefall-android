@@ -18,6 +18,19 @@ object Tuning {
     /** A capture runs at least this often while the trigger runs. */
     const val HEARTBEAT_MS = 1000L
 
+    /**
+     * After a look that gave no frame the next one starts after [CAPTURE_GAP_MS] and not only with the next event or
+     * heartbeat, at most this many times in a row. A window that opens or closes gives no frame and may send no event
+     * when it is done; the model then planned on the screen before it.
+     */
+    const val MISSED_LOOKS = 5
+
+    /**
+     * How long looks give no frame because a window cannot be laid down, before it is left black: most often it is
+     * opening or closing (Screen.opening). Longer than Android's window animations, which take up to about half a second.
+     */
+    const val OPENING_MS = 1000L
+
     /** The service config's notificationTimeout: events of one type reach the trigger at most this often. */
     const val EVENT_DEBOUNCE_MS = 100L
 

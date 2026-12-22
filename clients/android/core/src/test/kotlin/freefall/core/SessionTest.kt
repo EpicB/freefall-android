@@ -197,12 +197,14 @@ class SessionTest {
     fun rule6_noGestureRunsWhileAConfirmationIsUp() = runTest {
         val answer = CompletableDeferred<Boolean>()
         hooks.confirmAnswer = { _, _ -> answer.await() }
-        started(Mode.Background, "Fixture")
+        val s = started(Mode.Background, "Fixture")
         brain.push("confirm.request", """{"confirm_id":"k1","summary":"Send?","countdown_s":8}""")
         brain.commands("click 10 10")
         runCurrent()
         assertTrue(input.performed.isEmpty())
         answer.complete(true)
+        runCurrent()
+        s.captureOnce()
         advanceUntilIdle()
         assertTrue(brain.of("confirm.reply").single()["approved"]!!.jsonPrimitive.boolean)
         assertEquals(1, input.performed.size)
@@ -227,8 +229,40 @@ class SessionTest {
         hooks.confirmAnswer = { _, _ -> true }
         s.sendText("again")
         brain.push("confirm.request", """{"confirm_id":"k2","summary":"Send?","countdown_s":5}""")
+        runCurrent()
+        s.captureOnce()
         advanceUntilIdle()
         assertEquals(listOf(false, true), brain.of("confirm.reply").map { it["approved"]!!.jsonPrimitive.boolean })
+    }
+
+    /** The question's window is a hole in the pictures taken while it is up: the brain gets one without it before the yes. */
+    @Test
+    fun aYesGoesOutBehindAPictureFromAfterTheQuestion() = runTest {
+        val answer = CompletableDeferred<Boolean>()
+        hooks.confirmAnswer = { _, _ -> answer.await() }
+        val s = started(Mode.Background, "Fixture")
+        fun ask(id: String) { brain.push("confirm.request", """{"confirm_id":"$id","summary":"Send?","countdown_s":5}"""); runCurrent() }
+        fun replies() = brain.of("confirm.reply").map { it["approved"]!!.jsonPrimitive.boolean }
+        ask("k1")
+        capture.during = { answer.complete(true); runCurrent() } // a look that began while the question was up
+        s.captureOnce()
+        runCurrent()
+        assertEquals(emptyList(), replies(), "that picture can still have the hole")
+        capture.during = {}
+        s.captureOnce()
+        runCurrent()
+        assertEquals(listOf(true), replies())
+        assertEquals(0L, testScheduler.currentTime)
+        // No picture comes: the yes goes out all the same, and the brain judges by what it has.
+        ask("k2")
+        advanceTimeBy(AFTER_QUESTION_MS - 1)
+        assertEquals(1, replies().size)
+        advanceTimeBy(2)
+        assertEquals(listOf(true, true), replies())
+        // Stop in between is a no.
+        ask("k3")
+        s.stop()
+        assertEquals(listOf(true, true, false), replies())
     }
 
     @Test
@@ -367,6 +401,54 @@ class SessionTest {
         assertEquals(1, ax.acts.size, "nothing was pressed")
     }
 
+    /** Settings lists its rows as clickable views without a name: a real model took "Modes" for "Display & touch" below it. */
+    @Test
+    fun aRowIsCalledByTheWordsInIt() = runTest {
+        fun text(s: String) = AxNode("text", title = s, rect = listOf(200, 10, 300, 40))
+        fun row(y: Int, vararg inside: AxNode, h: Int = 200) =
+            AxNode("button", rect = listOf(0, y, 1080, h), children = listOf(AxNode("", rect = listOf(0, y, 1080, h), children = inside.toList())))
+        fun titles() = brain.of("ax.elements").last()["elements"]!!.jsonArray.map { it.jsonObject }
+            .filter { it["role"]!!.jsonPrimitive.content !in setOf("text", "image") }.map { it["title"]?.jsonPrimitive?.content }
+        val timer = row(600, text("Tea"), text("4:59"))
+        ax.nodes = listOf(
+            row(200, text("Modes"), text("Do Not\n  Disturb"), text("Modes"), AxNode("image", label = "New", rect = listOf(900, 210, 40, 40))),
+            row(400, text("Wi-Fi"), AxNode("button", title = "Share", rect = listOf(900, 450, 60, 60)), AxNode("field", title = "Password", secure = true, rect = listOf(0, 450, 9, 9))),
+            timer,
+            row(800, text("inside")).copy(label = "Its own name"),
+            row(900, text("a page that can be tapped"), h = 1300),
+            AxNode("field", rect = listOf(0, 1000, 1080, 100), children = listOf(text("typed"))),
+        )
+        val s = started(Mode.Background, "Fixture")
+        assertEquals(listOf("Modes, Do Not Disturb, New", "Wi-Fi", "Share", "Tea, 4:59", null, null, null), titles())
+
+        suspend fun press(id: String, vararg now: AxNode): String? {
+            ax.nodes = now.toList()
+            brain.push("computer.commands", """{"cmds":[{"cmd_id":"$id","line":"press #1","seq":1,"element":{"table":"t2","n":1}}]}""")
+            advanceUntilIdle()
+            return err(id)
+        }
+        ax.nodes = listOf(timer)
+        s.captureOnce()
+        assertEquals<String?>(null, press("a", timer))
+        assertEquals("stale_target", press("b", row(600, text("Eggs"), text("4:59"))), "another row is there now")
+        // Also when only a digit differs: "5:00 AM" may have been allowed, and "6:00 AM" be there now.
+        assertEquals("stale_target", press("c", row(600, text("Tea"), text("4:57"))))
+        assertEquals(1, ax.acts.size)
+    }
+
+    /** A screen with a running clock sends a new picture and a new table at each look, also while a question waits for its answer. */
+    @Test
+    fun aStepStaysGoodWhileTheScreenTicks() = runTest {
+        fun screen(i: Int) = listOf(AxNode("button", title = "Send", rect = listOf(100, 500, 200, 80)), AxNode("text", title = "0:$i", rect = listOf(100, 100, 200, 80)))
+        ax.nodes = screen(0)
+        val s = started(Mode.Background, "Fixture")
+        repeat(50) { ax.nodes = screen(it + 1); s.captureOnce() } // 20 s at the shortest gap between two looks
+        brain.push("computer.commands", """{"cmds":[{"cmd_id":"a","line":"press #1","seq":1,"element":{"table":"t1","n":1}},{"cmd_id":"b","line":"click 110 510","seq":1}]}""")
+        advanceUntilIdle()
+        assertEquals<String?>(null, err("a"))
+        assertEquals<String?>(null, err("b"))
+    }
+
     @Test
     fun anUnchangedTableIsSentAsUnchanged() = runTest {
         ax.nodes = listOf(AxNode("button", title = "Send", rect = listOf(100, 500, 200, 80)))
@@ -408,6 +490,42 @@ class SessionTest {
         s.start()
         assertFalse(s.captureOnce())
         assertTrue(brain.binaries.isEmpty())
+    }
+
+    /** Without a list of controls the model worked from the picture alone, and tapped beside a dial and its OK. */
+    @Test
+    fun theWholePhoneGetsATableTooAndItsControlsAreActedOn() = runTest {
+        ax.nodes = listOf(AxNode("button", title = "OK", rect = listOf(700, 1700, 200, 100)))
+        val s = session(Mode.Drive, drive = true)
+        s.start(); s.captureOnce()
+        assertTrue("ax.elements" in brain.of("session.create").single()["capabilities"].toString())
+        assertEquals("OK", brain.of("ax.elements").single()["elements"]!!.jsonArray.single().jsonObject["title"]!!.jsonPrimitive.content)
+        brain.push("computer.commands", """{"cmds":[{"cmd_id":"a","line":"press #1","seq":1,"element":{"table":"t1","n":1}}]}""")
+        advanceUntilIdle()
+        assertEquals<String?>(null, err("a"))
+        assertEquals(listOf<Pair<AxAction, String?>>(AxAction.Press to null), ax.acts.toList())
+        // No tree: the picture goes alone, and an element line says that its screen is gone.
+        ax.gone = true
+        assertTrue(s.captureOnce())
+        assertEquals(2 to 1, brain.binaries.size to brain.of("ax.elements").size)
+        brain.push("computer.commands", """{"cmds":[{"cmd_id":"b","line":"press #1","seq":2,"element":{"table":"t1","n":1}}]}""")
+        advanceUntilIdle()
+        assertEquals("stale_target", err("b"))
+        assertEquals(1, ax.acts.size, "nothing was pressed")
+    }
+
+    /** A step picked from the list of controls was planned without a mark on the screen. */
+    @Test
+    fun dryRunMarksAStepPickedFromTheTable() = runTest {
+        capture.frame = Frame(byteArrayOf(1), 540, 1200, listOf(0.0, 0.0, 1080.0, 2400.0))
+        ax.nodes = listOf(AxNode("button", title = "OK", rect = listOf(700, 1700, 200, 100)))
+        started(target = "Fixture")
+        brain.push("computer.commands", """{"cmds":[{"cmd_id":"a","line":"press #1","seq":1,"element":{"table":"t1","n":1}}]}""")
+        advanceUntilIdle()
+        assertEquals<String?>(null, err("a"))
+        val tap = hooks.inks.filterIsInstance<Ink.Planned>().single().gesture as Gesture.Tap
+        assertTrue(tap.x in 795.0..805.0 && tap.y in 1745.0..1755.0, "$tap is not the middle of the button")
+        assertTrue(ax.acts.isEmpty())
     }
 
     @Test
