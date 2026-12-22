@@ -614,8 +614,8 @@ put back, it passed.
 each rule `PLAN-v2.md` adds or extends (rule 1's addition and rule 14, phase 10; rule 7's
 held finger, phase 11; rules 12 and 13 and rule 14's last 10 messages, phase 12), has tests named
 after it (`ruleN_…`), and each of them ran and passed in the runs of version 0.3 at the top of
-this section. The sources have 95 such tests (unchanged by phase 13 and by 0.3; 94 before the review of phase 12, 87 before phase 12, 84 before the review of phase 11,
-74 before phase 11).
+this section. The sources have 96 such tests (95 before 0.3, unchanged by phase 13; 94 before the
+review of phase 12, 87 before phase 12, 84 before the review of phase 11, 74 before phase 11).
 
 | Rule | Tests |
 |---|---|
@@ -623,7 +623,7 @@ this section. The sources have 95 such tests (unchanged by phase 13 and by 0.3; 
 | 2 Guide never acts | `SessionTest.rule2_guideNeverActsButShows` |
 | 3 Nothing captured or sent before consent | `SessionTest.rule3_aThrowingConsentQuestionIsNo`, `…_consentNamesEveryServiceTheBrainReports`, `…_noFrameWhileAskedAndANewNameIsMarkedNew`, `…_nothingIsCapturedBeforeConsent`, `…_recipientNamesFollowTheReference`; `AppShellTest.rule3_anAllowAsTheQuestionAppearsIsNotCounted`, `…_aTaskAsksOnceAndRemembers`, `…_cancelBackNoAnswerAndStopAreNo`, `…_theQuestionNamesEveryCompanyAndNothingGoesBeforeAYes`, `…_theQuestionNamesOnlyTheChosenProvider`; `SeeingTest.rule3_noScreenshotUnlessAsked`; `VoiceTest.rule3_aSpokenTaskAsksBeforeAnyFrame`, `…rule6_rule3_speechAnswersNoQuestion` |
 | 4 Password fields never shown | `SeeingTest.rule4_aBusyMainThreadDoesNotLeaveOldMasks`, `…_aMovingPasswordFieldNeverShows`, `…_anUnreadableTreeGivesNoFrame`, `…_aPictureGoesWhereItsWindowIsOrNowhere`, `…_aPictureIsTakenOnlyAfterTheScreenHadTimeToDraw`, `…_aSlowLookDoesNotShowAFieldThatLeftAndCameBack`, `…_aSlowLookGivesAFrameOnlyWithNoPasswordFieldOnScreen`, `…_aWindowThatSlidesUpForTheKeyboardKeepsItsMask`, `…_passwordFieldsAreMaskedAndNotListed`, `…_theKeyboardIsLeftOutWhileAPasswordFieldIsOnScreen`, `…_thePasswordFieldOfAMovingWindowNeverShows`; `OverlayTest.rule4_noMarkOverAPasswordField` |
-| 5 The app's own controls are off limits | `SeeingTest.rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames`, `…_ownWindowsAndRectsAreBlackAndNeverTheTarget`, `…_scopeCutsOwnWindowsAndExtraRects`; `OverlayTest.rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack`, `…_ownWindowsAreBlackInFramesAndInNoTable`; `ActingTest.rule5_tapOnOwnWindowIsRefused`, `…_textIsNotTypedIntoOwnEditor`, `…_aHoldOnTheBubbleIsRefused` (phase 11); `VoiceTest.rule5_listeningOpensNoWindowAndTheBubbleStaysOwn`; `AppShellTest.rule5_theAppsScreenIsNeverSeenOrTouched` |
+| 5 The app's own controls are off limits | `SeeingTest.rule5_anOwnWindowThatTakesNoTouchesIsNotInFrames`, `…_ownWindowsAndRectsAreBlackAndNeverTheTarget`, `…_scopeCutsOwnWindowsAndExtraRects`; `OverlayTest.rule5_aWindowAwayFromItsPlaceIsOwnAndPutBack`, `…_ownWindowsAreBlackInFramesAndInNoTable`; `ActingTest.rule5_tapOnOwnWindowIsRefused`, `…_textIsNotTypedIntoOwnEditor`, `…_aHoldOnTheBubbleIsRefused` (phase 11), `…_wholePhoneActsOnElementsButNotOnOwnOnes` (0.3); `VoiceTest.rule5_listeningOpensNoWindowAndTheBubbleStaysOwn`; `AppShellTest.rule5_theAppsScreenIsNeverSeenOrTouched` |
 | 6 Every confirmation gets an answer the user could see | `SessionTest.rule6_aQuestionThatCannotBeShownIsNo`, `…_noAnswerInTimeIsNo`, `…_noGestureRunsWhileAConfirmationIsUp`, `…_stopAnswersAnOpenQuestionWithNo`; `OverlayTest.rule6_aPillThatCannotShowIsNo`; `VoiceTest.rule6_rule3_speechAnswersNoQuestion` |
 | 7 Stop always works | `SessionTest.rule7_aFrameBeingReadWhenStopComesIsNotSent`, `…_stopInterruptsAWaitAndRefusesWhatFollows`; `OverlayTest.rule7_actingModesAreRefusedWhenStopCannotShow`, `…_stopCannotBeDraggedOffTheScreen`, `…_stopStaysOnScreenWhenTheDisplayTurns`, `…_stopKeepsItsSizeUnderALongError` (phase 10), `…_stopHoldsItsPlaceWhateverTheBubbleSays` and `…_stopComesInAtOnceWithAnimationsOn` (review of phase 10); `ActingTest.rule7_aGestureTheSystemNeverAnswersDoesNotHoldUpStop` (phase 10 fix), `…_aLateAnswerStillLiftsTheFinger` (review of phase 10); a finger that Freefall holds down is lifted where it went down, dropping nothing, when the task stops or ends (phase 11): `SessionTest.rule7_stopLetsAHeldFingerGoAndTellsTheBrain`, `…_closingLetsAHeldFingerGo`, `…_theBrainClosingLetsAHeldFingerGo`, `…_aFingerHeldWithNoLineIsLetGoAfterHeldMax`, `…_theTaskEndingLetsAHeldFingerGo` and `…_theTaskEndingMidLineLetsAHeldFingerGo` (review of phase 11), `ActingTest.rule7_stopLetsAHeldFingerGoWhereItWentDown`, `…_aHeldFingerWithNoLineIsLetGoAfterHeldMax`, `…_closingTheSessionLetsAHeldFingerGo`, `…_aHeldFingerTheSystemNeverAnswersDoesNotHoldUpStop`, `…_theTaskEndingLetsAHeldFingerGo` (review of phase 11); `AppShellTest.rule7_aStopBeforeTheQuestionIsNo`, `…_theStopButtonAnswersTheQuestionNo`, `…_volumeDownTwiceAnswersTheQuestionNo`; `VoiceTest.rule7_stopDuringListeningCancelsTheRecogniser`, `…_tryYourWordsActsOnNothingButAStop` (review of phase 12) |
 | 8 Only the brain it started, on loopback | `SessionTest.rule8_aBrainWithoutTheProofGetsNothing`, `…_theSocketIsLoopbackOnly`; `RealBrainTest.rule8_aWrongTokenIsClosedByTheBrain` |
@@ -3353,13 +3353,13 @@ export JAVA_HOME=~/.local/share/JetBrains/Toolbox/apps/android-studio/jbr ANDROI
 ./gradlew :app:connectedAndroidTest -PtestBuildType=release -Pandroid.testInstrumentationRunnerArguments.network=true
 ```
 
-The suite is 176 tests (version 0.3; 170 at the review of phase 13): `ActingTest` 53,
-`AppShellTest` 29, `EmbeddedBrainTest` 4, `OverlayTest` 30, `SeeingTest` 31, `VoiceTest` 29.
-(Gradle's own last line says 178: it counts the two skipped tests twice.) Freefall's accessibility
+The suite is 177 tests (version 0.3; 170 at the review of phase 13): `ActingTest` 53,
+`AppShellTest` 29, `EmbeddedBrainTest` 4, `OverlayTest` 31, `SeeingTest` 31, `VoiceTest` 29.
+(Gradle's own last line says 179: it counts the two skipped tests twice.) Freefall's accessibility
 service must be off before a run. It runs with the system's animations off
 (`animationsDisabled = true` in `app/build.gradle.kts`), and a phone has them on: a test of
 anything an animation could change turns them on for itself, as
-`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 78 tests. A test that needs the microphone permission and does not run in
+`OverlayTest.rule7_stopComesInAtOnceWithAnimationsOn` does. `:core:test` is 79 tests. A test that needs the microphone permission and does not run in
 `VoiceTest` (which grants it in its setup) fakes `Overlay.micAllowed` with its fake recogniser: the
 classes run in name order on a fresh install, so `AppShellTest` comes first. Two skip themselves unless asked for: the real-touch test and the keyless HTTPS
 test. Run it more than once before trusting it: the failures the review of phase 5 found showed
